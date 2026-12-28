@@ -7,7 +7,7 @@ android {
         minSdk 26
         targetSdk 35
         versionCode (1000 + (System.getenv("TG_VERSION_CODE") ?: "0").toInteger())
-        versionName (System.getenv('TG_VERSION') ?: 'v0.5.0-dev')
+        versionName (System.getenv('TG_VERSION') ?: 'v0.6.0-dev')
     }
     if (System.getenv('TG_SIGNING_STORE')) {
         signingConfigs {

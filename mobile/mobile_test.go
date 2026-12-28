@@ -22,6 +22,14 @@ func TestLifecycle(t *testing.T) {
 	if r.StatusCode != 200 {
 		t.Fatal(r.StatusCode)
 	}
+	Pause()
+	if Running() || PanelAddress() != u {
+		t.Fatal("pause removed the panel or kept proxy active")
+	}
+	u2, e := Start(0, 0, "", false)
+	if e != nil || u2 != u || !Running() {
+		t.Fatalf("resume failed: %s %v", u2, e)
+	}
 	Stop()
 	if PanelAddress() != "" {
 		t.Fatal("not stopped")

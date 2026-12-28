@@ -48,6 +48,20 @@ func Start(port int, webPort int, secret string, tcpFallback bool) (string, erro
 	mu.Unlock()
 	return w.URL, nil
 }
+
+// Pause stops the proxy while retaining the panel for notification controls.
+func Pause() {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	p := proxy
+	mu.Unlock()
+	if p != nil {
+		p.Stop()
+	}
+}
+func Running() bool { mu.Lock(); p := proxy; mu.Unlock(); return p != nil && p.Status().Running }
+
 func Stop() {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()

@@ -25,20 +25,24 @@ type Config struct {
 	TCPFallback bool           // opt-in, direct Telegram TCP only
 }
 type Stats struct {
-	Running       bool   `json:"running"`
-	Port          int    `json:"port"`
-	Link          string `json:"link"`
-	Active        int64  `json:"active"`
-	Total         int64  `json:"total"`
-	WSS           int64  `json:"wss"`
-	TCP           int64  `json:"tcp"`
-	Up            int64  `json:"up"`
-	Down          int64  `json:"down"`
-	Errors        int64  `json:"errors"`
-	LastError     string `json:"lastError"`
-	Interrupted   int64  `json:"interrupted"`
-	LastInterrupt string `json:"lastInterrupt"`
-	Fallback      bool   `json:"fallback"`
+	Running          bool    `json:"running"`
+	Port             int     `json:"port"`
+	Link             string  `json:"link"`
+	Active           int64   `json:"active"`
+	Total            int64   `json:"total"`
+	WSS              int64   `json:"wss"`
+	TCP              int64   `json:"tcp"`
+	Up               int64   `json:"up"`
+	Down             int64   `json:"down"`
+	Errors           int64   `json:"errors"`
+	LastError        string  `json:"lastError"`
+	Interrupted      int64   `json:"interrupted"`
+	LastInterrupt    string  `json:"lastInterrupt"`
+	Fallback         bool    `json:"fallback"`
+	Strategy         string  `json:"strategy"`
+	StrategySwitches int64   `json:"strategySwitches"`
+	StrategyRate     float64 `json:"strategyRate"`
+	StrategyLatency  float64 `json:"strategyLatency"`
 }
 type wire interface {
 	send([]byte) error
@@ -54,6 +58,8 @@ type Proxy struct {
 	mu                                      sync.Mutex
 	run                                     *run
 	connect                                 connector
+	selectRoute                             selector
+	tcpFallback                             atomic.Bool
 	total, active, wss, tcp, up, down, fail atomic.Int64
 	errMu                                   sync.Mutex
 	lastError                               string
@@ -93,6 +99,7 @@ func New(cfg Config) (*Proxy, error) {
 	}
 	cfg.DCIPs = ips
 	p := &Proxy{cfg: cfg, secret: s}
+	p.tcpFallback.Store(cfg.TCPFallback)
 	p.connect = p.dial
 	return p, nil
 }
@@ -143,7 +150,8 @@ func (p *Proxy) Status() Stats {
 	last := p.lastError
 	lastInterrupt := p.lastInterrupt
 	p.errMu.Unlock()
-	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Interrupted: p.interrupted.Load(), LastInterrupt: lastInterrupt, Fallback: p.cfg.TCPFallback}
+	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Interrupted: p.interrupted.Load(), LastInterrupt: lastInterrupt, Fallback: p.tcpFallback.Load()}
+	s.Strategy, s.StrategySwitches, s.StrategyRate, s.StrategyLatency = p.selectRoute.snapshot()
 	if p.run != nil {
 		s.Port = p.run.ln.Addr().(*net.TCPAddr).Port
 		q := url.Values{"server": {"127.0.0.1"}, "port": {strconv.Itoa(s.Port)}, "secret": {"dd" + hex.EncodeToString(p.secret)}}
@@ -151,6 +159,8 @@ func (p *Proxy) Status() Stats {
 	}
 	return s
 }
+func (p *Proxy) SetTCPFallback(enabled bool) { p.tcpFallback.Store(enabled) }
+func (p *Proxy) ResetStrategies()            { p.selectRoute.reset() }
 func (p *Proxy) record(e error) {
 	p.fail.Add(1)
 	p.errMu.Lock()
@@ -212,6 +222,9 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	done := context.AfterFunc(ctx, func() { w.close(); c.Close() })
 	defer done()
 	if e = w.send(relay); e != nil {
+		if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
+			t.finish(true)
+		}
 		return e
 	}
 	if kind == "wss" {
@@ -219,19 +232,23 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	} else {
 		p.tcp.Add(1)
 	}
-	results := make(chan error, 2)
+	type result struct {
+		err      error
+		upstream bool
+	}
+	results := make(chan result, 2)
 	var delivered atomic.Bool
 	go func() {
 		reader := streamReader{c, in}
 		for {
 			packet, e := readPacket(reader, r.tag)
 			if e != nil {
-				results <- e
+				results <- result{e, false}
 				return
 			}
 			enc.XORKeyStream(packet, packet)
 			if e = w.send(packet); e != nil {
-				results <- e
+				results <- result{e, true}
 				return
 			}
 			p.up.Add(int64(len(packet)))
@@ -241,21 +258,25 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 		for {
 			b, e := w.recv()
 			if e != nil {
-				results <- e
+				results <- result{e, true}
 				return
 			}
 			dec.XORKeyStream(b, b)
 			out.XORKeyStream(b, b)
 			c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if e = writeAll(c, b); e != nil {
-				results <- e
+				results <- result{e, false}
 				return
 			}
 			p.down.Add(int64(len(b)))
 			delivered.Store(true)
 		}
 	}()
-	e = <-results
+	first := <-results
+	e = first.err
+	if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
+		t.finish(first.upstream && (!delivered.Load() || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))))
+	}
 	c.Close()
 	w.close()
 	<-results

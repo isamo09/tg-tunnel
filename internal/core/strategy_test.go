@@ -1,0 +1,114 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"github.com/gorilla/websocket"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestStrategySelection(t *testing.T) {
+	a := selector{}
+	r := route{dc: 2}
+	now := time.Now()
+	s := []strategy{{name: "a"}, {name: "b"}, {name: "c"}}
+	a.observe(r, s[0], now, 100*time.Millisecond, 200000, true)
+	a.observe(r, s[1], now, 300*time.Millisecond, 100000, false)
+	a.observe(r, s[2], now, 100*time.Millisecond, 2000000, false)
+	if got := a.ordered(r, s, now)[0].name; got != "c" {
+		t.Fatalf("expected fastest c: %s", got)
+	}
+	a.observe(r, s[2], now, 0, 0, true)
+	if got := a.ordered(r, s, now)[0].name; got != "b" {
+		t.Fatalf("expected fallback b: %s", got)
+	}
+	if got := a.ordered(route{dc: 3}, s, now)[0].name; got != "a" {
+		t.Fatalf("DC isolation: %s", got)
+	}
+	a.reset()
+	a.observe(r, s[0], now, 100*time.Millisecond, 200000, false)
+	for i := 0; i < 5; i++ {
+		if a.ordered(r, s, now)[0].name != "a" {
+			t.Fatal("baseline")
+		}
+	}
+	if a.ordered(r, s, now)[0].name != "b" {
+		t.Fatal("periodic exploration")
+	}
+}
+func TestStrategyCandidates(t *testing.T) {
+	p, e := New(Config{DCIPs: map[int]string{2: "149.154.167.220"}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := route{dc: 2}
+	ss := p.strategies(r)
+	if len(ss) < 7 {
+		t.Fatalf("candidates %d", len(ss))
+	}
+	for _, s := range ss {
+		if s.tcp {
+			t.Fatal("TCP must be opt-in")
+		}
+	}
+	p.SetTCPFallback(true)
+	ss = p.strategies(r)
+	if !ss[len(ss)-1].tcp {
+		t.Fatal("TCP missing")
+	}
+	for _, s := range p.strategies(route{dc: 2, test: true}) {
+		if s.ip == "149.154.167.220" {
+			t.Fatal("production IP on test DC")
+		}
+	}
+}
+func TestTLSWriteSplitPreservesBytes(t *testing.T) {
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	c := &splitHelloConn{Conn: a}
+	want := []byte{22, 3, 1, 0, 5, 1, 2, 3, 4, 5}
+	errc := make(chan error, 1)
+	go func() { _, e := c.Write(want); errc <- e }()
+	got := make([]byte, len(want))
+	if _, e := io.ReadFull(b, got); e != nil {
+		t.Fatal(e)
+	}
+	if e := <-errc; e != nil {
+		t.Fatal(e)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("bytes changed")
+	}
+}
+
+func TestRecordSplitTLSServer(t *testing.T) {
+	host := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := websocket.Upgrader{Subprotocols: []string{"binary"}}
+		c, e := u.Upgrade(w, r, nil)
+		if e != nil {
+			return
+		}
+		defer c.Close()
+		_ = c.WriteMessage(websocket.BinaryMessage, []byte("ok"))
+	}))
+	defer host.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(host.Certificate())
+	w, e := dialWSStrategy(context.Background(), "wss"+strings.TrimPrefix(host.URL, "https"), strategy{recordSplit: true, network: "tcp"}, roots)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer w.close()
+	b, e := w.recv()
+	if e != nil || string(b) != "ok" {
+		t.Fatalf("TLS fragmented handshake: %q %v", b, e)
+	}
+}

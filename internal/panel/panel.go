@@ -174,6 +174,33 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 			json.NewEncoder(w).Encode(result)
 			return
 		}
+		if path == "api/strategy" {
+			if r.Method != "POST" {
+				w.WriteHeader(405)
+				return
+			}
+			if r.Header.Get("X-Tunnel-Control") != "1" {
+				w.WriteHeader(403)
+				return
+			}
+			switch r.URL.Query().Get("action") {
+			case "reset":
+				p.ResetStrategies()
+			case "tcp":
+				enabled, e := strconv.ParseBool(r.URL.Query().Get("enabled"))
+				if e != nil {
+					http.Error(w, "invalid flag", 400)
+					return
+				}
+				p.SetTCPFallback(enabled)
+			default:
+				http.Error(w, "invalid action", 400)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(p.Status())
+			return
+		}
 		if path == "api/status" || path == "api/start" || path == "api/stop" {
 			if path == "api/status" {
 				if r.Method != "GET" {

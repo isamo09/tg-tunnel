@@ -34,8 +34,8 @@ public final class MainActivity extends Activity {
         String address=Mobile.panelAddress();boolean active=!address.isEmpty();
         if(!address.equals(current)){current=address;web.loadUrl(active?current:"about:blank");web.setVisibility(active?View.VISIBLE:View.GONE);empty.setVisibility(active?View.GONE:View.VISIBLE);}
         if(active||!TunnelService.startupError.isEmpty()||SystemClock.elapsedRealtime()-startedAt>15000)starting=false;
-        status.setText(active?"●  Служба запущена":starting?"◌  Запуск…":TunnelService.startupError.isEmpty()?"○  Служба остановлена":TunnelService.startupError);
-        status.setTextColor(active?ACCENT:MUTED);serviceButton.setText(active?"Остановить":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting);emptyButton.setText(starting?"Запуск…":"Запустить прокси");
+        status.setText(active?(Mobile.running()?"●  Прокси запущен":"○  Прокси приостановлен"):starting?"◌  Запуск…":TunnelService.startupError.isEmpty()?"○  Служба остановлена":TunnelService.startupError);
+        status.setTextColor(active?ACCENT:MUTED);serviceButton.setText(active?"Выйти из службы":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting);emptyButton.setText(starting?"Запуск…":"Запустить прокси");
         if(visible&&!busy&&SystemClock.elapsedRealtime()-lastCheck>30*60*1000L)check(false);
         handler.postDelayed(this,750);
     }};

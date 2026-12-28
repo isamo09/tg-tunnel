@@ -60,6 +60,14 @@ func TestPanel(t *testing.T) {
 	call("GET", "api/start", "", true, 405)
 	call("POST", "api/start", "", true, 200)
 	call("GET", "api/status", "", false, 200)
+	call("GET", "api/strategy?action=reset", "", true, 405)
+	call("POST", "api/strategy?action=tcp&enabled=true", "", false, 403)
+	call("POST", "api/strategy?action=tcp&enabled=true", "https://example.com", true, 403)
+	call("POST", "api/strategy?action=tcp&enabled=true", "", true, 200)
+	if !p.Status().Fallback {
+		t.Fatal("fallback not enabled")
+	}
+	call("POST", "api/strategy?action=reset", "", true, 200)
 	call("POST", "api/stop", "", true, 200)
 	if p.Status().Running {
 		t.Fatal("still running")

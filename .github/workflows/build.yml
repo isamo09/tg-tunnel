@@ -10,10 +10,19 @@ on:
         description: Optional explicit version (vMAJOR.MINOR.PATCH or prerelease)
         required: false
         type: string
+      apple_runner:
+        description: Apple build runner (Intel, Apple Silicon or your own macOS runner)
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+          - self-hosted
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.5.1-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.6.0-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -136,9 +145,13 @@ jobs:
           path: release-files/*
           if-no-files-found: error
 
-  mac-gui:
+  apple:
     needs: test
-    runs-on: macos-latest
+    runs-on: ${{ inputs.apple_runner == 'self-hosted' && fromJSON('["self-hosted","macOS"]') || inputs.apple_runner || 'macos-15-intel' }}
+    timeout-minutes: 45
+    outputs:
+      mac: ${{ steps.mac_upload.outcome }}
+      ios: ${{ steps.ios_upload.outcome }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -152,6 +165,8 @@ jobs:
           python -m pip install Pillow==11.3.0
           python scripts/desktop-icon.py icons
       - name: Build native macOS WebKit apps
+        id: mac_build
+        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -165,15 +180,59 @@ jobs:
             cp icons/icon.icns "$app/Resources/icon.icns"
             cp scripts/macos-info.plist "$app/Info.plist"
             /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tg-tunnel' "$app/Info.plist"
+            short="${TG_VERSION%%-*}"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
+            file "$app/MacOS/tg-tunnel"
+            lipo -verify_arch "$(if [[ $arch == amd64 ]]; then echo x86_64; else echo arm64; fi)" "$app/MacOS/tg-tunnel"
+            codesign --force --sign - "package/TG Tunnel.app"
+            codesign --verify --deep --strict "package/TG Tunnel.app"
             cp LICENSE README.md package/
             (cd package && zip -yr "../release-files/$name.zip" .)
             rm -rf package
           done
       - uses: actions/upload-artifact@v4
+        id: mac_upload
+        if: steps.mac_build.outcome == 'success'
         with:
           name: tg-tunnel-desktop-macos
           path: release-files/*
           if-no-files-found: error
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Build XCFramework
+        id: ios_build
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@$version
+          go install golang.org/x/mobile/cmd/gobind@$version
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind@$version
+          gomobile init
+          rm -rf package
+          mkdir -p package
+          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios/arm64,iossimulator/arm64,iossimulator/amd64 -o package/TGTunnel.xcframework ./mobile
+          test -f package/TGTunnel.xcframework/Info.plist
+          plutil -lint package/TGTunnel.xcframework/Info.plist
+          cp LICENSE README.md package/
+          cp -r licenses package/
+          (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
+      - uses: actions/upload-artifact@v4
+        id: ios_upload
+        if: steps.ios_build.outcome == 'success'
+        with:
+          name: tg-tunnel-ios-library
+          path: tg-tunnel-ios-library.zip
+          if-no-files-found: error
+
+      - name: Report partial Apple build failure
+        if: always() && (steps.mac_upload.outcome != 'success' || steps.ios_upload.outcome != 'success')
+        run: exit 1
 
   android:
     runs-on: ubuntu-latest
@@ -237,9 +296,12 @@ jobs:
           "$signer" verify --print-certs "$apk" > android/APK-VERIFICATION.txt
           "$aapt" dump badging "$apk" | sed -n '1p' >> android/APK-VERIFICATION.txt
           if [[ -n "${TG_SIGNING_STORE:-}" ]]; then echo 'Signing: persistent owner key' >> android/APK-VERIFICATION.txt; else echo 'Signing: temporary debug key; upgrades across CI runs are NOT guaranteed' >> android/APK-VERIFICATION.txt; fi
-          prior=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 15 --json tagName,isDraft --jq '.[] | select(.isDraft == false) | .tagName' | grep -Fxv "$TG_VERSION" | head -n1 || true)
-          if [[ -n "$prior" ]] && gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern tg-tunnel-debug.apk --dir "$RUNNER_TEMP/previous-apk"; then
-            old="$RUNNER_TEMP/previous-apk/tg-tunnel-debug.apk"
+          prior=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName,isDraft,isPrerelease --jq '[.[] | select(.isDraft == false)] | group_by(.isPrerelease) | .[] | .[0].tagName' | grep -Fxv "$TG_VERSION" || true)
+          if [[ -z "$prior" ]]; then echo "No previous APK available for comparison" >> android/APK-VERIFICATION.txt; fi
+          while IFS= read -r prior; do
+          [[ -n "$prior" ]] || continue
+          if gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern tg-tunnel-debug.apk --dir "$RUNNER_TEMP/previous-apk/$prior"; then
+            old="$RUNNER_TEMP/previous-apk/$prior/tg-tunnel-debug.apk"
             oldcert=$("$signer" verify --print-certs "$old" | grep 'certificate SHA-256 digest:' | sort)
             newcert=$(grep 'certificate SHA-256 digest:' android/APK-VERIFICATION.txt | sort)
             oldpkg=$("$aapt" dump badging "$old" | sed -n '1p' | sed -E "s/.*name='([^']+)'.*/\1/")
@@ -252,7 +314,8 @@ jobs:
               echo "Upgrade from $prior: incompatible signer, package or versionCode; cannot promise in-place update" >> android/APK-VERIFICATION.txt
               echo "::warning::Previous Android APK cannot be upgraded in place with this signing configuration"
             fi
-          else echo 'No previous APK available for comparison' >> android/APK-VERIFICATION.txt; fi
+          else echo "No APK available for $prior" >> android/APK-VERIFICATION.txt; fi
+          done <<< "$prior"
           cat android/APK-VERIFICATION.txt
       - name: Remove signing store
         if: always()
@@ -273,37 +336,6 @@ jobs:
         with:
           name: tg-tunnel-android
           path: release-files/*
-          if-no-files-found: error
-
-  ios-library:
-    # Library only: an iOS application and background lifecycle are not implemented.
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-      - name: Test macOS
-        run: go test -count=1 ./... && go vet ./...
-      - name: Build XCFramework
-        shell: bash
-        run: |
-          set -euo pipefail
-          version=v0.0.0-20261210021432-8278c22f72ca
-          go install golang.org/x/mobile/cmd/gomobile@$version
-          go install golang.org/x/mobile/cmd/gobind@$version
-          export PATH="$(go env GOPATH)/bin:$PATH"
-          go get -tool golang.org/x/mobile/cmd/gobind@$version
-          gomobile init
-          mkdir -p package
-          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios,iossimulator -o package/TGTunnel.xcframework ./mobile
-          cp LICENSE README.md package/
-          cp -r licenses package/
-          (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tg-tunnel-ios-library
-          path: tg-tunnel-ios-library.zip
           if-no-files-found: error
 
   release:
@@ -342,8 +374,8 @@ jobs:
     concurrency:
       group: apple-attach-${{ github.run_id }}
       cancel-in-progress: false
-    if: always() && needs.release.result == 'success' && needs.ios-library.result == 'success'
-    needs: [release, ios-library]
+    if: always() && needs.release.result == 'success' && needs.apple.outputs.ios == 'success'
+    needs: [release, apple]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -365,8 +397,8 @@ jobs:
           gh release upload "$TG_VERSION" tg-tunnel-ios-library.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
 
   attach-mac:
-    if: always() && needs.release.result == 'success' && needs.mac-gui.result == 'success'
-    needs: [release, mac-gui]
+    if: always() && needs.release.result == 'success' && needs.apple.outputs.mac == 'success'
+    needs: [release, apple]
     concurrency:
       group: apple-attach-${{ github.run_id }}
       cancel-in-progress: false
