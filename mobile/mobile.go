@@ -4,6 +4,7 @@ package mobile
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"sync"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
@@ -87,4 +88,28 @@ func CheckUpdates() (string, error) {
 	}
 	b, e := json.Marshal(r)
 	return string(b), e
+}
+
+// CheckChannel returns release metadata for a chosen update channel.
+func CheckChannel(channel string) (string, error) {
+	r, e := version.CheckChannel(context.Background(), channel)
+	if e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(r)
+	return string(b), e
+}
+func DefaultChannel() string { return version.DefaultChannel() }
+func CurrentVersion() string { return version.Current }
+
+// DownloadUpdate stages and verifies the APK; Android must perform user-approved installation.
+func DownloadUpdate(channel, directory string, pathVersion string) (string, error) {
+	r, e := version.CheckChannel(context.Background(), channel)
+	if e != nil {
+		return "", e
+	}
+	if r.Latest != pathVersion {
+		return "", fmt.Errorf("release changed; check again")
+	}
+	return version.Download(context.Background(), r, directory)
 }

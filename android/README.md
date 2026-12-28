@@ -78,3 +78,7 @@ tg://proxy в Intent. Не выставляйте HTTP-панель на вне�
 Документация:
 - https://pkg.go.dev/golang.org/x/mobile/cmd/gomobile
 - https://developer.android.com/develop/background-work/services/fgs/service-types
+
+## Обновления 0.4
+
+Нативный экран обновлений позволяет выбрать Releases / Prereleases и включить автоматическую загрузку. Проверка при открытии и каждые 30 минут активного Activity; APK скачивается в закрытый кеш, проверяется SHA-256 по GitHub `SHA256SUMS.txt` и имя пакета, затем передаётся системному установщику по read-only URI. Android требует подтверждение установки, разрешение на установку из этого приложения и совпадение подписи. Без постоянного ключа старые debug APK могут требовать удаления; это удаляет настройки. Для CI настройте secrets из корневого README.

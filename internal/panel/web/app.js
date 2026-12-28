@@ -28,9 +28,9 @@ refresh();setInterval(refresh,2000);
 
 async function checkUpdate(){
  const button=$('check-update'), link=$('update-link');button.disabled=true;link.hidden=true;$('update-status').textContent='Проверка GitHub…';
- try{const r=await request('update','POST');$('version').textContent=r.current;$('update-status').textContent=r.available?'Доступна '+r.latest+(r.asset?'':' (файл для этой платформы отсутствует)'):'Установлена актуальная версия: '+r.current;if(r.available){link.href=r.download||r.url;link.textContent=r.download?'Скачать '+r.asset:'Открыть релиз';link.hidden=false}}
+ try{const r=await request('update?channel='+encodeURIComponent($('update-channel').value),'POST');$('version').textContent=r.current;$('update-status').textContent=r.available?'Доступна '+r.latest+(r.asset?'':' (файл для этой платформы отсутствует)'):(r.latest?'Новых версий нет. Последняя: '+r.latest:'В этом канале пока нет публикаций');if(r.latest&&r.latest!==r.current){link.href=r.download||r.url;link.textContent=r.download?'Скачать '+r.asset:'Открыть релиз';link.hidden=false}}
  catch(e){$('update-status').textContent='Не удалось проверить обновления. Попробуйте позже.'}
  finally{button.disabled=false}
 }
 $('check-update').addEventListener('click',checkUpdate);
-request('version').then(r=>$('version').textContent=r.current).catch(()=>{});checkUpdate();
+request('version').then(r=>{$('version').textContent=r.current;$('update-channel').value=r.channel||'stable';checkUpdate()}).catch(()=>{});$('update-channel').addEventListener('change',checkUpdate);

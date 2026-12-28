@@ -16,12 +16,16 @@ import (
 )
 
 // Set by -ldflags at release build time.
-var Current = "v0.3.0-dev"
+var Current = "v0.4.0-dev"
+
+// Flavor is desktop for the Windows tray app, server otherwise.
+var Flavor = "server"
 
 const ReleasesURL = "https://github.com/isamo09/tg-tunnel/releases"
 const endpoint = "https://api.github.com/repos/isamo09/tg-tunnel/releases?per_page=30"
 
 type Result struct {
+	Channel   string `json:"channel"`
 	Current   string `json:"current"`
 	Latest    string `json:"latest"`
 	Available bool   `json:"available"`
@@ -30,50 +34,76 @@ type Result struct {
 	Asset     string `json:"asset,omitempty"`
 }
 type release struct {
-	Tag    string `json:"tag_name"`
-	Draft  bool   `json:"draft"`
-	Assets []struct {
+	Tag        string `json:"tag_name"`
+	Prerelease bool   `json:"prerelease"`
+	Draft      bool   `json:"draft"`
+	Assets     []struct {
 		Name string `json:"name"`
 	} `json:"assets"`
 }
 
-var pattern = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)(?:-(dev|build\.(\d+)))?$`)
+var pattern = regexp.MustCompile(`^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$`)
 
-func parse(s string) ([5]int64, bool) {
-	var v [5]int64
+type revision struct {
+	core [3]uint64
+	pre  []string
+}
+
+func parse(s string) (revision, bool) {
+	var v revision
 	m := pattern.FindStringSubmatch(s)
 	if m == nil {
 		return v, false
 	}
 	for i := 0; i < 3; i++ {
-		n, e := strconv.ParseInt(m[i+1], 10, 64)
+		n, e := strconv.ParseUint(m[i+1], 10, 64)
 		if e != nil {
 			return v, false
 		}
-		v[i] = n
+		v.core[i] = n
 	}
-	switch {
-	case m[4] == "":
-		v[3] = 2
-	case m[4] == "dev":
-		v[3] = 0
-	default:
-		v[3] = 1
-		n, e := strconv.ParseInt(m[5], 10, 64)
-		if e != nil {
-			return v, false
-		}
-		v[4] = n
+	if m[4] != "" {
+		v.pre = strings.Split(m[4], ".")
 	}
 	return v, true
 }
-func newer(a, b [5]int64) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return a[i] > b[i]
+func newer(a, b revision) bool {
+	for i := range a.core {
+		if a.core[i] != b.core[i] {
+			return a.core[i] > b.core[i]
 		}
 	}
-	return false
+	if len(a.pre) == 0 {
+		return len(b.pre) > 0
+	}
+	if len(b.pre) == 0 {
+		return false
+	}
+	if len(a.pre) == 1 && a.pre[0] == "dev" {
+		return false
+	}
+	if len(b.pre) == 1 && b.pre[0] == "dev" {
+		return true
+	}
+	for i := 0; i < len(a.pre) && i < len(b.pre); i++ {
+		x, y := a.pre[i], b.pre[i]
+		if x == y {
+			continue
+		}
+		xn, xe := strconv.ParseUint(x, 10, 64)
+		yn, ye := strconv.ParseUint(y, 10, 64)
+		if xe == nil && ye == nil {
+			return xn > yn
+		}
+		if xe == nil {
+			return false
+		}
+		if ye == nil {
+			return true
+		}
+		return x > y
+	}
+	return len(a.pre) > len(b.pre)
 }
 func assetName(goos, arch string) string {
 	switch goos {
@@ -82,14 +112,32 @@ func assetName(goos, arch string) string {
 	case "ios":
 		return "tg-tunnel-ios-library.zip"
 	case "windows":
-		return "tg-tunnel-windows-" + arch + ".exe"
+		if Flavor == "desktop" {
+			return "tg-tunnel-windows-" + arch + ".exe"
+		}
+		return "tg-tunnel-server-windows-" + arch + ".exe"
 	case "linux", "darwin":
 		return "tg-tunnel-" + goos + "-" + arch
 	}
 	return ""
 }
-func check(ctx context.Context, client *http.Client, url, current, goos, arch string) (Result, error) {
-	out := Result{Current: current, URL: ReleasesURL}
+func DefaultChannel() string {
+	if strings.Contains(Current, "-") {
+		return "prerelease"
+	}
+	return "stable"
+}
+func NormalizeChannel(s string) (string, error) {
+	if s == "" {
+		return DefaultChannel(), nil
+	}
+	if s != "stable" && s != "prerelease" {
+		return "", fmt.Errorf("invalid channel %q", s)
+	}
+	return s, nil
+}
+func check(ctx context.Context, client *http.Client, url, current, goos, arch, channel string) (Result, error) {
+	out := Result{Current: current, URL: ReleasesURL, Channel: channel}
 	cv, ok := parse(current)
 	if !ok {
 		return out, fmt.Errorf("unknown version %q", current)
@@ -112,10 +160,10 @@ func check(ctx context.Context, client *http.Client, url, current, goos, arch st
 	if e = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&releases); e != nil {
 		return out, e
 	}
-	var best [5]int64
+	var best revision
 	found := false
 	for _, r := range releases {
-		if r.Draft {
+		if r.Draft || r.Prerelease != (channel == "prerelease") {
 			continue
 		}
 		v, ok := parse(r.Tag)
@@ -137,29 +185,40 @@ func check(ctx context.Context, client *http.Client, url, current, goos, arch st
 		}
 	}
 	if !found {
-		return out, fmt.Errorf("no published releases found")
+		return out, nil
 	}
 	out.Available = newer(best, cv)
 	return out, nil
 }
 
-var cache struct {
-	sync.Mutex
+type cached struct {
 	at     time.Time
 	result Result
 	err    error
 }
 
-// Check is serialized and cached to avoid GitHub API rate limits. No installation occurs.
-func Check(ctx context.Context) (Result, error) {
+var cache = struct {
+	sync.Mutex
+	items map[string]cached
+}{items: map[string]cached{}}
+
+func Check(ctx context.Context) (Result, error) { return CheckChannel(ctx, DefaultChannel()) }
+
+// CheckChannel keeps the release and prerelease streams strictly separate.
+func CheckChannel(ctx context.Context, channel string) (Result, error) {
+	channel, e := NormalizeChannel(channel)
+	if e != nil {
+		return Result{}, e
+	}
 	cache.Lock()
 	defer cache.Unlock()
+	item := cache.items[channel]
 	ttl := 15 * time.Minute
-	if cache.err != nil {
+	if item.err != nil {
 		ttl = time.Minute
 	}
-	if time.Since(cache.at) < ttl {
-		return cache.result, cache.err
+	if time.Since(item.at) < ttl {
+		return item.result, item.err
 	}
 	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" || !strings.EqualFold(r.URL.Host, "api.github.com") || len(via) > 3 {
@@ -167,7 +226,7 @@ func Check(ctx context.Context) (Result, error) {
 		}
 		return nil
 	}}
-	cache.result, cache.err = check(ctx, client, endpoint, Current, runtime.GOOS, runtime.GOARCH)
-	cache.at = time.Now()
-	return cache.result, cache.err
+	result, e := check(ctx, client, endpoint, Current, runtime.GOOS, runtime.GOARCH, channel)
+	cache.items[channel] = cached{time.Now(), result, e}
+	return result, e
 }

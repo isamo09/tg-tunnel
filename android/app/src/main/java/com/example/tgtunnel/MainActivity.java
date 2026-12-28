@@ -3,101 +3,66 @@ package com.example.tgtunnel;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import org.json.JSONObject;
 import android.content.*;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.*;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
 import android.webkit.*;
 import android.widget.*;
+import java.io.File;
+import org.json.JSONObject;
 import mobile.Mobile;
 
-// Reference Android wrapper. Native buttons control the foreground service;
-// inside the loopback web panel, the power button controls only the proxy.
 public final class MainActivity extends Activity {
-    private final Handler handler = new Handler(Looper.getMainLooper());
-    private WebView web;
-    private TextView status;
-    private String current = "";
-    private final Runnable tick = new Runnable() {
-        @Override public void run() {
-            String address = Mobile.panelAddress();
-            if (!address.equals(current)) {
-                current = address;
-                web.loadUrl(current.isEmpty() ? "about:blank" : current);
-            }
-            status.setText(current.isEmpty() ?
-                (TunnelService.startupError.isEmpty() ? "Служба остановлена или запускается" : TunnelService.startupError)
-                : "Служба запущена");
-            handler.postDelayed(this, 750);
-        }
-    };
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout controls = new LinearLayout(this);
-        Button start = new Button(this);start.setText("Запустить службу");
-        Button stop = new Button(this);stop.setText("Остановить");
-        controls.addView(start,new LinearLayout.LayoutParams(0,-2,1));
-        controls.addView(stop,new LinearLayout.LayoutParams(0,-2,1));
-        status = new TextView(this);status.setPadding(16,8,16,8);
-        web = new WebView(this);
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setAllowFileAccess(false);
-        web.getSettings().setAllowContentAccess(false);
-        web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
-                Uri uri=req.getUrl();
-                if (req.isForMainFrame() && isRelease(uri)) { openExternal(uri); return true; }
-                if (req.isForMainFrame() && "tg".equals(uri.getScheme()) && "proxy".equals(uri.getHost())) {
-                    try {startActivity(new Intent(Intent.ACTION_VIEW,uri));}
-                    catch (ActivityNotFoundException e) {
-                        Toast.makeText(MainActivity.this,"Telegram не установлен",Toast.LENGTH_SHORT).show();
-                    }
-                    return true;
-                }
-                return current.isEmpty() || !uri.toString().startsWith(current);
-            }
-        });
-        root.addView(controls);root.addView(status);
-        Button update = new Button(this);update.setText("Проверить обновления");root.addView(update);
-        update.setOnClickListener(v -> {
-            update.setEnabled(false);
-            new Thread(() -> {
-                try {
-                    JSONObject result = new JSONObject(Mobile.checkUpdates());
-                    runOnUiThread(() -> {
-                        if (isDestroyed()) return;
-                        update.setEnabled(true);
-                        boolean available=result.optBoolean("available");
-                        String link=result.optString("download",result.optString("url"));
-                        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Обновления")
-                            .setMessage(available ? "Доступна " + result.optString("latest") + " (установлена " + result.optString("current") + ")" : "Установлена актуальная версия: " + result.optString("current"))
-                            .setNegativeButton("Закрыть",null);
-                        if (available) dialog.setPositiveButton("Открыть",(d,w)->openExternal(Uri.parse(link)));
-                        dialog.show();
-                    });
-                } catch (Exception e) { runOnUiThread(() -> { if (!isDestroyed()) {update.setEnabled(true);Toast.makeText(this,"Не удалось проверить обновления",Toast.LENGTH_LONG).show();} }); }
-            },"update-check").start();
-        });
+    private static final int BG=0xff10141c, CARD=0xff181f2a, LINE=0xff303a49, TEXT=0xffecf0f8, MUTED=0xffa1adbf, ACCENT=0xffa2eacc, INK=0xff123628;
+    private final Handler handler=new Handler(Looper.getMainLooper());
+    private WebView web; private LinearLayout empty,root; private TextView status,updateInfo,serviceButton,emptyButton,updateButton; private String current="";
+    private SharedPreferences prefs; private boolean visible=false,busy=false,starting=false; private long startedAt,lastCheck=0;
+    private final Runnable tick=new Runnable(){@Override public void run(){
+        String address=Mobile.panelAddress();boolean active=!address.isEmpty();
+        if(!address.equals(current)){current=address;web.loadUrl(active?current:"about:blank");web.setVisibility(active?View.VISIBLE:View.GONE);empty.setVisibility(active?View.GONE:View.VISIBLE);}
+        if(active||!TunnelService.startupError.isEmpty()||SystemClock.elapsedRealtime()-startedAt>15000)starting=false;
+        status.setText(active?"●  Служба запущена":starting?"◌  Запуск…":TunnelService.startupError.isEmpty()?"○  Служба остановлена":TunnelService.startupError);
+        status.setTextColor(active?ACCENT:MUTED);serviceButton.setText(active?"Остановить":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting);emptyButton.setText(starting?"Запуск…":"Запустить прокси");
+        if(visible&&!busy&&SystemClock.elapsedRealtime()-lastCheck>30*60*1000L)check(false);
+        handler.postDelayed(this,750);
+    }};
+    private int dp(float v){return Math.round(v*getResources().getDisplayMetrics().density);}
+    private GradientDrawable shape(int color,int border,int rad){GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(rad));if(border!=0)d.setStroke(dp(1),border);return d;}
+    private TextView text(String s,int size,int color,boolean bold){TextView v=new TextView(this);v.setText(s);v.setTextSize(size);v.setTextColor(color);if(bold)v.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return v;}
+    private TextView button(String s,boolean primary){TextView b=text(s,14,primary?INK:TEXT,true);b.setGravity(Gravity.CENTER);b.setPadding(dp(13),dp(11),dp(13),dp(11));b.setMinHeight(dp(44));b.setClickable(true);b.setFocusable(true);b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x3370e1bd),shape(primary?ACCENT:CARD,primary?0:LINE,12),null));return b;}
+    private LinearLayout.LayoutParams lp(int w,int h){return new LinearLayout.LayoutParams(w,h);}
+    private void toggle(){if(!Mobile.panelAddress().isEmpty()){stopService(new Intent(this,TunnelService.class));return;}if(starting)return;starting=true;startedAt=SystemClock.elapsedRealtime();if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);try{startForegroundService(new Intent(this,TunnelService.class));}catch(Exception e){starting=false;Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}
+    @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("updates",MODE_PRIVATE);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
+        // Respect system bars on Android 15 (edge-to-edge) without obscuring controls.
+        if(Build.VERSION.SDK_INT>=35)root.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(a.left,a.top,a.right,a.bottom);return i;});
+        LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(16),dp(11),dp(16),dp(10));ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.ic_tunnel);header.addView(icon,lp(dp(44),dp(44)));
+        LinearLayout branding=new LinearLayout(this);branding.setOrientation(LinearLayout.VERTICAL);branding.setPadding(dp(11),0,0,0);branding.addView(text("TG Tunnel",19,TEXT,true));status=text("○  Служба остановлена",12,MUTED,false);branding.addView(status);header.addView(branding,new LinearLayout.LayoutParams(0,-2,1));updateButton=button("Обновления",false);header.addView(updateButton,lp(-2,-2));updateButton.setOnClickListener(v->updateSettings());root.addView(header);
+        LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(16),0,dp(16),dp(10));serviceButton=button("Запустить",true);bar.addView(serviceButton,new LinearLayout.LayoutParams(0,-2,1));TextView spacer=text("",12,MUTED,false);bar.addView(spacer,lp(dp(10),1));updateInfo=text(Mobile.currentVersion(),12,MUTED,false);updateInfo.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);bar.addView(updateInfo,new LinearLayout.LayoutParams(0,-2,1));root.addView(bar);serviceButton.setVisibility(View.GONE);serviceButton.setOnClickListener(v->toggle());
+        empty=new LinearLayout(this);empty.setOrientation(LinearLayout.VERTICAL);empty.setGravity(Gravity.CENTER);empty.setPadding(dp(30),dp(24),dp(30),dp(24));ImageView big=new ImageView(this);big.setImageResource(R.drawable.ic_tunnel);empty.addView(big,lp(dp(112),dp(112)));TextView title=text("Подключение Telegram",24,TEXT,true);title.setGravity(Gravity.CENTER);LinearLayout.LayoutParams tp=lp(-1,-2);tp.topMargin=dp(22);empty.addView(title,tp);TextView desc=text("Запустите локальный прокси. Панель подключения и статистика появятся здесь.",15,MUTED,false);desc.setGravity(Gravity.CENTER);LinearLayout.LayoutParams dd=lp(-1,-2);dd.topMargin=dp(8);empty.addView(desc,dd);emptyButton=button("Запустить прокси",true);LinearLayout.LayoutParams ep=lp(-1,-2);ep.topMargin=dp(24);empty.addView(emptyButton,ep);emptyButton.setOnClickListener(v->toggle());root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
+        web=new WebView(this);web.setBackgroundColor(BG);web.setVisibility(View.GONE);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){Uri uri=req.getUrl();if(req.isForMainFrame()&&isRelease(uri)){openExternal(uri);return true;}if(req.isForMainFrame()&&"tg".equals(uri.getScheme())&&"proxy".equals(uri.getHost())){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException e){Toast.makeText(MainActivity.this,"Telegram не установлен",Toast.LENGTH_SHORT).show();}return true;}return current.isEmpty()||!uri.toString().startsWith(current);}});
         root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
-        start.setOnClickListener(v -> {
-            if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
-                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
-            startForegroundService(new Intent(this,TunnelService.class));
-        });
-        stop.setOnClickListener(v -> stopService(new Intent(this,TunnelService.class)));
     }
-    private boolean isRelease(Uri uri) {
-        return "https".equals(uri.getScheme()) && "github.com".equals(uri.getHost()) && uri.getPort()==-1 && uri.getUserInfo()==null && ("/isamo09/tg-tunnel/releases".equals(uri.getPath()) || (uri.getPath()!=null && uri.getPath().startsWith("/isamo09/tg-tunnel/releases/")));
-    }
-    private void openExternal(Uri uri) {
-        if (!isRelease(uri)) return;
-        try {startActivity(new Intent(Intent.ACTION_VIEW,uri));} catch (ActivityNotFoundException e) {Toast.makeText(this,"Браузер не найден",Toast.LENGTH_SHORT).show();}
-    }
-    @Override public void onStart() { super.onStart();handler.post(tick); }
-    @Override public void onStop() { handler.removeCallbacks(tick);super.onStop(); }
-    @Override public void onDestroy() { web.destroy();super.onDestroy(); }
+    private String channel(){return prefs.getString("channel",Mobile.defaultChannel());}
+    private void updateSettings(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(22),dp(12),dp(22),dp(8));content.addView(text("Канал обновлений",15,TEXT,true));RadioGroup group=new RadioGroup(this);RadioButton stable=new RadioButton(this);stable.setText("Релизы — стабильные версии");stable.setId(View.generateViewId());RadioButton preview=new RadioButton(this);preview.setText("Пререлизы — тестовые сборки");preview.setId(View.generateViewId());group.addView(stable);group.addView(preview);group.check(channel().equals("stable")?stable.getId():preview.getId());content.addView(group);Switch automatic=new Switch(this);automatic.setText("Автоматически скачивать обновления");automatic.setChecked(prefs.getBoolean("auto",false));content.addView(automatic);TextView note=text("Android всегда запрашивает подтверждение установки. Понижение версии автоматически не выполняется.",13,MUTED,false);content.addView(note);new AlertDialog.Builder(this).setTitle("Обновления").setView(content).setNegativeButton("Закрыть",null).setPositiveButton("Проверить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).setNeutralButton("Сохранить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(false);}).show();}
+    private void check(boolean manual){if(busy)return;busy=true;lastCheck=SystemClock.elapsedRealtime();updateInfo.setText("Проверка…");String selected=channel();new Thread(()->{try{JSONObject result=new JSONObject(Mobile.checkChannel(selected));runOnUiThread(()->{if(isDestroyed())return;busy=false;String latest=result.optString("latest");boolean available=result.optBoolean("available");updateInfo.setText(available?"Доступна "+latest:Mobile.currentVersion());if(!visible||!selected.equals(channel()))return;if(available&&!result.optString("download").isEmpty()&&!manual&&prefs.getBoolean("auto",false)&&!latest.equals(prefs.getString("offered",""))){download(selected,latest);return;}if(manual){AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Обновления").setMessage(latest.isEmpty()?"В этом канале пока нет публикаций":available?"Доступна "+latest+"\nУстановлена "+Mobile.currentVersion():"Новых версий нет. Последняя: "+latest).setNegativeButton("Закрыть",null);if(available&&!result.optString("download").isEmpty())dialog.setPositiveButton("Установить",(d,w)->download(selected,latest));else if(!latest.isEmpty()&&!latest.equals(Mobile.currentVersion()))dialog.setPositiveButton("Открыть релиз",(d,w)->openExternal(Uri.parse(result.optString("url"))));dialog.show();}});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;updateInfo.setText(Mobile.currentVersion());if(manual)Toast.makeText(this,"Не удалось проверить обновления",Toast.LENGTH_LONG).show();});}},"update-check").start();}
+    private String pendingVersion=""; private void download(String selected,String latest){if(busy)return;busy=true;updateInfo.setText("Загрузка…");new Thread(()->{try{File stage=new File(Mobile.downloadUpdate(selected,getCacheDir().getAbsolutePath(),latest));File dest=new File(getCacheDir(),"verified-update.apk");if(!stage.renameTo(dest)){stage.delete();throw new IllegalStateException("Не удалось сохранить APK");}PackageInfo info=getPackageManager().getPackageArchiveInfo(dest.getAbsolutePath(),0);if(info==null||!getPackageName().equals(info.packageName)){dest.delete();throw new IllegalStateException("APK другого приложения");}runOnUiThread(()->{if(isDestroyed())return;busy=false;pendingVersion=latest;updateInfo.setText("Готово: "+latest);if(visible)install();});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;updateInfo.setText("Ошибка загрузки");Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();});}},"update-download").start();}
+    private boolean waitingPermission=false; private void install(){if(!getPackageManager().canRequestPackageInstalls()){waitingPermission=true;new AlertDialog.Builder(this).setTitle("Разрешение установки").setMessage("Разрешите установку обновлений TG Tunnel из этого приложения в настройках Android.").setNegativeButton("Отмена",(d,w)->{waitingPermission=false;pendingVersion="";}).setPositiveButton("Настройки",(d,w)->{try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){waitingPermission=false;}}).show();return;}Uri uri=Uri.parse("content://"+getPackageName()+".updates/update.apk");Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);try{startActivity(i);prefs.edit().putString("offered",pendingVersion).apply();pendingVersion="";waitingPermission=false;}catch(Exception e){Toast.makeText(this,"Не удалось открыть установщик",Toast.LENGTH_LONG).show();}}
+    private boolean isRelease(Uri uri){return "https".equals(uri.getScheme())&&"github.com".equals(uri.getHost())&&uri.getPort()==-1&&uri.getUserInfo()==null&&("/isamo09/tg-tunnel/releases".equals(uri.getPath())||(uri.getPath()!=null&&uri.getPath().startsWith("/isamo09/tg-tunnel/releases/")));}
+    private void openExternal(Uri uri){if(!isRelease(uri))return;try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException e){Toast.makeText(this,"Браузер не найден",Toast.LENGTH_SHORT).show();}}
+    @Override public void onStart(){super.onStart();visible=true;handler.post(tick);if(lastCheck==0)check(false);}
+    @Override public void onResume(){super.onResume();if(waitingPermission&&getPackageManager().canRequestPackageInstalls()){waitingPermission=false;install();}else if(!pendingVersion.isEmpty()&&!waitingPermission)install();}
+    @Override public void onStop(){visible=false;handler.removeCallbacks(tick);super.onStop();}
+    @Override public void onDestroy(){web.destroy();super.onDestroy();}
 }

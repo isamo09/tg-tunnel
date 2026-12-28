@@ -3,3 +3,5 @@
 .mark{display:block;object-fit:contain;background:#080808;flex-shrink:0}.updates p{color:var(--muted);font-size:13px;overflow-wrap:anywhere}.updates a{display:inline-block;color:var(--accent);margin-top:8px}.updates a[hidden]{display:none}.updates button{font-size:13px;padding:7px 10px}.edition{overflow-wrap:anywhere;text-align:right}@media(max-width:360px){.edition{display:block;font-size:10px}}
 
 #interrupt{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+
+.channel{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px;margin:6px 0 12px}.channel select{background:#10141c;color:#eee;border:1px solid var(--line);border-radius:8px;padding:8px;font:inherit}

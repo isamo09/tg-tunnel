@@ -78,3 +78,7 @@ AAR не собран. Сценарий сборки в android/README.md тре
 ## Серия 0.3 — локальная проверка
 
 На Linux Go 1.24.11: `go test -race -count=20 ./...`, `go vet ./...` и actionlint для workflow прошли. Проверены локальный WSS обмен и отдельный учёт close 1006 после обмена, API версии и защита update endpoint, выбор свежего prerelease по числовому номеру сборки на тестовом HTTP-сервере. SVG превью и PNG проверены; Windows ARM64 COFF-ресурс собран и слинкован в EXE. Живой Telegram, запуск новой Android/macOS сборки и проверка обновлений с телефона не проверялись. Предыдущий GitHub run 52250181904: Linux/Windows тесты, Android AAR/APK и iOS XCFramework прошли, macOS-тест был отменён, desktop/release пропущены.
+
+## Серия 0.4 — локальные проверки
+
+Go 1.24.11: тесты, race detector, go vet, Windows GUI кросс-компиляция x64/ARM64 (PE GUI subsystem), проверка JS и actionlint. Тесты updater: разделение каналов, сравнение номеров, отклонение испорченного SHA256, замена Unix-файла с сохранением резервной копии. Реальный Windows tray и перезапуск после обновления, запуск новой Android сборки и системная установка APK требуют проверки на устройствах. CI собирает, но не гарантирует работу живого Telegram.

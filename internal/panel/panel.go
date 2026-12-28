@@ -63,7 +63,7 @@ func New(p *core.Proxy, port int) (*Panel, error) {
 		if path == "api/version" || path == "api/update" {
 			w.Header().Set("Content-Type", "application/json")
 			if path == "api/version" && r.Method == "GET" {
-				json.NewEncoder(w).Encode(version.Result{Current: version.Current, URL: version.ReleasesURL})
+				json.NewEncoder(w).Encode(version.Result{Current: version.Current, URL: version.ReleasesURL, Channel: version.DefaultChannel()})
 				return
 			}
 			if path != "api/update" || r.Method != "POST" {
@@ -74,7 +74,7 @@ func New(p *core.Proxy, port int) (*Panel, error) {
 				w.WriteHeader(403)
 				return
 			}
-			result, e := version.Check(r.Context())
+			result, e := version.CheckChannel(r.Context(), r.URL.Query().Get("channel"))
 			if e != nil {
 				http.Error(w, e.Error(), 502)
 				return

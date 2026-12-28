@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.3.0-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.4.0-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -52,7 +52,8 @@ jobs:
         if: matrix.os == 'windows'
         run: |
           go install github.com/tc-hib/go-winres@v0.3.3
-          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel' --original-filename tg-tunnel.exe
+          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel' --original-filename tg-tunnel-server.exe
+          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tray/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel desktop' --original-filename tg-tunnel.exe
       - name: Cross-compile and package
         env:
           GOOS: ${{ matrix.os }}
@@ -66,9 +67,15 @@ jobs:
           ext=""
           if [[ "$GOOS" == windows ]]; then ext=".exe"; fi
           go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "package/tg-tunnel${ext}" ./cmd/tg-tunnel
+          if [[ "$GOOS" == windows ]]; then
+            mv package/tg-tunnel.exe package/tg-tunnel-server.exe
+            cp package/tg-tunnel-server.exe "release-files/tg-tunnel-server-windows-${GOARCH}.exe"
+            go build -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o package/tg-tunnel.exe ./cmd/tg-tray
+          fi
           cp "package/tg-tunnel${ext}" "release-files/${name}${ext}"
           cp icons/icon.png package/
           if [[ "$GOOS" == linux ]]; then
+            cp package/tg-tunnel "release-files/tg-tunnel-server-linux-${GOARCH}"
             cp scripts/install-linux.sh package/install-linux.sh
             chmod +x package/install-linux.sh
           elif [[ "$GOOS" == darwin ]]; then
@@ -122,11 +129,27 @@ jobs:
           go get -tool golang.org/x/mobile/cmd/gobind@$version
           gomobile init
           gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
-      - name: Build debug APK
+      - name: Optional persistent Android signing key
+        if: github.event_name != 'pull_request'
+        env:
+          KEYSTORE_B64: ${{ secrets.TG_ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [[ -n "$KEYSTORE_B64" ]]; then
+            umask 077
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tg-signing.jks"
+            echo "TG_SIGNING_STORE=$RUNNER_TEMP/tg-signing.jks" >> "$GITHUB_ENV"
+          fi
+      - name: Build APK
         working-directory: android
         env:
           TG_VERSION_CODE: ${{ github.run_number }}
+          TG_SIGNING_PASSWORD: ${{ secrets.TG_ANDROID_STORE_PASSWORD }}
+          TG_SIGNING_ALIAS: ${{ secrets.TG_ANDROID_KEY_ALIAS }}
+          TG_SIGNING_KEY_PASSWORD: ${{ secrets.TG_ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon :app:assembleDebug
+      - name: Remove signing store
+        if: always()
+        run: rm -f "$RUNNER_TEMP/tg-signing.jks"
       - name: Package Android artifacts
         run: |
           mkdir -p package release-files
@@ -176,7 +199,7 @@ jobs:
 
   release:
     if: always() && needs.desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
-    needs: [desktop, android, ios-library]
+    needs: [desktop, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -185,20 +208,44 @@ jobs:
         with:
           path: release
           merge-multiple: true
-      - name: Publish prerelease
+      - name: Publish selected release channel
         env:
           GH_TOKEN: ${{ github.token }}
           ANDROID_RESULT: ${{ needs.android.result }}
-          IOS_RESULT: ${{ needs.ios-library.result }}
         shell: bash
         run: |
           set -euo pipefail
           tag="$TG_VERSION"
           (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
-          printf 'Experimental build. Real Telegram connectivity has not been verified.\n\n- Desktop: success\n- Android: %s\n- iOS library: %s\n\n' "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
+          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows tray and server)\n- Android: %s\n- iOS library: separate job; attached when available\n\n' "$ANDROID_RESULT" > notes.md
+          release_flags=(--prerelease)
+          if [[ "$tag" != *-* ]]; then release_flags=(--latest); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$tag" release/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           else
-            gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md --prerelease
+            gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md "${release_flags[@]}"
           fi
+
+  attach-ios:
+    if: always() && needs.release.result == 'success' && needs.ios-library.result == 'success'
+    needs: [release, ios-library]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-ios-library
+          path: ios
+      - name: Attach iOS separately
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ios
+          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt
+          sed -i '/  tg-tunnel-ios-library.zip$/d' SHA256SUMS.txt
+          sha256sum tg-tunnel-ios-library.zip >> SHA256SUMS.txt
+          gh release upload "$TG_VERSION" tg-tunnel-ios-library.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
