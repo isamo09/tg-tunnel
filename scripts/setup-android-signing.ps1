@@ -21,14 +21,24 @@ try {
         & keytool -list -keystore $Key -storepass:env TG_KEY_PASS -alias $Alias
         if ($LASTEXITCODE -ne 0) { throw 'Existing key/password does not match; never replace the key accidentally.' }
     }
-    # gh accepts secret values over stdin; do not pass them as command-line arguments.
-    [Convert]::ToBase64String([IO.File]::ReadAllBytes($Key)) | & gh secret set TG_ANDROID_KEYSTORE_B64 -R $Repo
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to save keystore secret' }
-    $env:TG_KEY_PASS | & gh secret set TG_ANDROID_STORE_PASSWORD -R $Repo
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to save password secret' }
-    $Alias | & gh secret set TG_ANDROID_KEY_ALIAS -R $Repo
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to save alias secret' }
-    $env:TG_KEY_PASS | & gh secret set TG_ANDROID_KEY_PASSWORD -R $Repo
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to save key password secret' }
+    # Send the exact value without PowerShell pipeline's trailing newline.
+    function Set-TunnelSecret([string]$Name, [string]$Value) {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = (Get-Command gh).Source
+        $info.Arguments = "secret set $Name -R $Repo"
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $proc = [System.Diagnostics.Process]::Start($info)
+        try {
+            $proc.StandardInput.Write($Value)
+            $proc.StandardInput.Close()
+            $proc.WaitForExit()
+            if ($proc.ExitCode -ne 0) { throw "Failed to save $Name" }
+        } finally { $proc.Dispose() }
+    }
+    Set-TunnelSecret TG_ANDROID_KEYSTORE_B64 ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Key)))
+    Set-TunnelSecret TG_ANDROID_STORE_PASSWORD $env:TG_KEY_PASS
+    Set-TunnelSecret TG_ANDROID_KEY_ALIAS $Alias
+    Set-TunnelSecret TG_ANDROID_KEY_PASSWORD $env:TG_KEY_PASS
     Write-Host 'Signing secrets saved. Keep a PRIVATE backup of the keystore and password. Never commit it.'
 } finally { Remove-Item Env:TG_KEY_PASS -ErrorAction SilentlyContinue; [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($Ptr) }
