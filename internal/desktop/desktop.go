@@ -1,0 +1,172 @@
+// Package desktop shares the core and update preferences across native WebViews.
+package desktop
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime"
+	"sync"
+	"time"
+
+	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/panel"
+	"github.com/isamo09/tg-tunnel/internal/selfupdate"
+	"github.com/isamo09/tg-tunnel/internal/settings"
+	"github.com/isamo09/tg-tunnel/internal/version"
+)
+
+type App struct {
+	Proxy      *core.Proxy
+	Panel      *panel.Panel
+	mu         sync.Mutex
+	cfg        settings.Config
+	busy       bool
+	message    string
+	hide, exit func()
+	ctx        context.Context
+	cancel     context.CancelFunc
+}
+
+func New(hide, exit func()) (*App, error) {
+	version.Flavor = "desktop"
+	c, e := settings.Load("desktop", version.DefaultChannel())
+	if e != nil {
+		return nil, e
+	}
+	p, e := core.New(core.Config{Port: 1443, Secret: c.Secret, DCIPs: map[int]string{2: "149.154.167.220", 4: "149.154.167.220"}})
+	if e != nil {
+		return nil, e
+	}
+	if e = p.Start(); e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a := &App{Proxy: p, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
+	ui, e := panel.NewDesktop(p, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Install: a.Install, Open: Open, Hide: hide, Exit: exit})
+	if e != nil {
+		cancel()
+		p.Stop()
+		return nil, e
+	}
+	a.Panel = ui
+	return a, nil
+}
+func (a *App) Close() { a.cancel(); a.Panel.Close(); a.Proxy.Stop() }
+func (a *App) State() panel.DesktopState {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return panel.DesktopState{Channel: a.cfg.Channel, Auto: a.cfg.Auto, CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+}
+func (a *App) Preferences(channel string, auto bool) error {
+	channel, e := version.NormalizeChannel(channel)
+	if e != nil {
+		return e
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg.Channel == channel && a.cfg.Auto == auto {
+		return nil
+	}
+	c := a.cfg
+	if c.Channel != channel {
+		c.ChannelExplicit = true
+	}
+	c.Channel = channel
+	c.Auto = auto
+	if e = settings.Save("desktop", c); e != nil {
+		return e
+	}
+	a.cfg = c
+	return nil
+}
+func (a *App) Install(channel string) error {
+	channel, e := version.NormalizeChannel(channel)
+	if e != nil {
+		return e
+	}
+	a.mu.Lock()
+	if a.busy {
+		a.mu.Unlock()
+		return fmt.Errorf("update already running")
+	}
+	if channel != a.cfg.Channel {
+		a.mu.Unlock()
+		return fmt.Errorf("select the channel first")
+	}
+	a.busy = true
+	a.message = "Проверка и загрузка обновления…"
+	a.mu.Unlock()
+	go a.install(channel)
+	return nil
+}
+func (a *App) install(channel string) {
+	r, e := version.CheckChannel(a.ctx, channel)
+	if e == nil && !r.Available {
+		e = fmt.Errorf("новых версий нет")
+	}
+	var staged string
+	if e == nil {
+		staged, e = selfupdate.Prepare(a.ctx, r)
+	}
+	a.mu.Lock()
+	if e == nil && (channel != a.cfg.Channel || a.ctx.Err() != nil) {
+		e = fmt.Errorf("канал изменён или приложение закрыто")
+	}
+	if e == nil {
+		a.message = "Установка обновления…"
+	}
+	a.mu.Unlock()
+	if e == nil {
+		e = selfupdate.Apply(staged, true)
+	}
+	if e != nil {
+		os.Remove(staged)
+		a.mu.Lock()
+		a.busy = false
+		a.message = "Обновление: " + e.Error()
+		a.mu.Unlock()
+		return
+	}
+	if a.exit != nil {
+		a.exit()
+	}
+}
+
+// StartChecks is called after the native window is ready. The panel independently
+// checks on opening; auto install is opt-in and runs no more than every 30 min.
+func (a *App) StartChecks() {
+	go func() {
+		t := time.NewTicker(30 * time.Minute)
+		defer t.Stop()
+		for {
+			s := a.State()
+			r, e := version.CheckChannel(a.ctx, s.Channel)
+			if e == nil && s.Auto && r.Available && r.Asset != "" {
+				_ = a.Install(s.Channel)
+			}
+			select {
+			case <-a.ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}()
+}
+func Open(url string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", url)
+	case "darwin":
+		cmd = exec.Command("open", url)
+	default:
+		cmd = exec.Command("xdg-open", url)
+	}
+	if e := cmd.Start(); e != nil {
+		return e
+	}
+	go cmd.Wait()
+	return nil
+}

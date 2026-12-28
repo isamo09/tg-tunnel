@@ -9,57 +9,43 @@
 
 [Скачать сборки](https://github.com/isamo09/tg-tunnel/releases) · [GitHub Actions](https://github.com/isamo09/tg-tunnel/actions) · [Android](android/README.md) · [Отчёт о проверках](TEST-REPORT.md)
 
-> Экспериментальная серия 0.4. Подключение к реальному Telegram и эффективность на конкретной сети не подтверждены.
+## Версия 0.5.0
 
-## Новое в 0.4
-
-- Windows: **tg-tunnel-windows-amd64.exe / arm64.exe** — нативное приложение без консоли. Закрытие окна и минимизация прячут в системный трей; двойной/одинарный клик открывает окно, правый клик — меню (прокси, Telegram, веб-панель, обновления, выход). Если оболочка Windows недоступна, окно минимизируется обычным способом. Ядро работает в фоне, пока приложение не закрыто через «Выйти».
-- Windows Server: **tg-tunnel-server-windows-amd64.exe / arm64.exe** — консольный вариант. Linux Server: **tg-tunnel-server-linux-amd64 / arm64** (тот же консольный бинарник, что и обычный Linux).
-- Android: компактная шапка, один контекстный переключатель службы, экран до запуска и диалог настроек обновлений. Telegram и панель остаются локальными.
-- Обновления: стабильный канал получает только GitHub Releases, экспериментальный — только prereleases. Канал по умолчанию определяется установленной сборкой; в приложении его можно изменить. При выборе более старой версии автоматического понижения нет. В Windows/Android — автопроверка при запуске и каждые 30 минут работы интерфейса; автоустановка/автозагрузка включается отдельно. При включении Windows проверяет SHA256 и перезапускает приложение; Android скачивает APK, затем системный установщик запрашивает подтверждение. Бинарники не имеют независимой подписи разработчика; SHA256 из того же GitHub релиза проверяет целостность, но не защищает от компрометации репозитория.
-
-### Серверный запуск
-
-```powershell
-.\tg-tunnel-server-windows-amd64.exe -no-panel -port 1443 -stats-interval 30s
-.\tg-tunnel-server-windows-amd64.exe -check-update -update-channel prerelease
-.\tg-tunnel-server-windows-amd64.exe -update -update-channel prerelease
-```
-
-```bash
-chmod +x tg-tunnel-server-linux-amd64
-./tg-tunnel-server-linux-amd64 -no-panel -port 1443
-./tg-tunnel-server-linux-amd64 -no-panel -auto-update -update-channel prerelease
-```
-
-`-no-panel` отключает HTTP-панель, выводит ссылку MTProto в консоль и оставляет только локальный прокси. `-stats-interval 0` отключает периодические метрики. Без явного `-secret` ключ по возможности сохраняется в пользовательском каталоге конфигурации. `-update` скачивает, проверяет и заменяет исполняемый файл; `-auto-update` (Linux/Windows, **opt-in**) проверяет каждые 30 минут и перезапускает процесс, возможен краткий перерыв. Требуются права записи в каталог EXE; `.previous` — предыдущая копия для ручного отката. На сервере за systemd/другим supervisor лучше отключить автоустановку и обновлять вручную по расписанию. Прокси привязан к loopback, это не внешний прокси-сервер.
-
-### Каналы публикации
-
-Push в `main` создаёт `v0.4.0-build.N` как prerelease; тег `v0.4.0` без суффикса публикуется как обычный stable Release (только когда владелец решит, что готов). iOS библиотека прикрепляется отдельно, не блокируя desktop и Android. На Android системная проверка APK требует той же подписи, что у установленного приложения. Для постоянного ключа владелец может настроить GitHub Actions secrets: `TG_ANDROID_KEYSTORE_B64`, `TG_ANDROID_STORE_PASSWORD`, `TG_ANDROID_KEY_ALIAS`, `TG_ANDROID_KEY_PASSWORD`. Без них CI использует debug-подпись; разные запуски могут быть несовместимы при обновлении поверх. Секреты не хранятся в репозитории.
-
-## Загрузки
-
-Готовые сборки появляются в разделе [Releases](https://github.com/isamo09/tg-tunnel/releases) после успешных заданий CI. В [Actions](https://github.com/isamo09/tg-tunnel/actions) также доступны артефакты каждого запуска.
+- **Windows x64/ARM64** — встроенная панель WebView2, без внешнего браузера и консоли. Закрытие окна сворачивает в трей.
+- **Linux x64/ARM64** — нативное окно GTK/WebKit, без браузера. Требуются GTK 3 и WebKitGTK 4.1 (Ubuntu 24.04/Debian: `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0`; название GTK-пакета зависит от дистрибутива).
+- **macOS Intel/Apple Silicon** — нативное окно WKWebView, ZIP содержит .app; подпись/нотаризация Apple не настроены.
+- **Android** — единая панель с отключённым выделением и подсветкой касания, сворачиваемая диагностика, виброотклик при касании и отпускании (если разрешено системными настройками).
+- **Сервер** — отдельные консольные бинарники, необязательная локальная панель.
+- Все приложения и CLI проверяют GitHub Releases. Канал по умолчанию определяется установленной версией; доступен выбор stable/prerelease. Автоустановка на desktop и сервере по желанию; Android требует подтверждения системного установщика.
 
 | Платформа | Файл |
 |---|---|
-| Windows x64 | `tg-tunnel-windows-amd64.exe` / `tg-tunnel-server-windows-amd64.exe` / `.zip` |
-| Windows ARM64 | `tg-tunnel-windows-arm64.exe` / `tg-tunnel-server-windows-arm64.exe` / `.zip` |
-| Linux x64 / ARM64 | `tg-tunnel-linux-amd64` / `tg-tunnel-linux-arm64` (также ZIP) |
-| macOS Intel / Apple Silicon | `tg-tunnel-darwin-amd64` / `tg-tunnel-darwin-arm64` (также ZIP с .app) |
-| Android APK + AAR | `tg-tunnel-debug.apk`, `tg-tunnel-mobile.aar` / `tg-tunnel-android.zip` |
-| iOS (библиотека, не приложение) | `tg-tunnel-ios-library.zip` |
+| Windows x64/ARM64 | `tg-tunnel-windows-amd64.exe` / `tg-tunnel-windows-arm64.exe` |
+| Linux x64/ARM64 | `tg-tunnel-desktop-linux-amd64` / `tg-tunnel-desktop-linux-arm64` (или ZIP с ярлыком) |
+| macOS Intel/Apple Silicon | `tg-tunnel-desktop-darwin-amd64.zip` / `tg-tunnel-desktop-darwin-arm64.zip` (.app) |
+| Linux/Windows server | `tg-tunnel-server-linux-*` / `tg-tunnel-server-windows-*.exe` |
+| macOS CLI | `tg-tunnel-darwin-*` |
+| Android | `tg-tunnel-debug.apk` / `tg-tunnel-mobile.aar` |
+| iOS | `tg-tunnel-ios-library.zip` (библиотека, не приложение) |
 
-Чтобы запустить Windows-приложение, скачайте GUI EXE (или распакуйте ZIP) и дважды нажмите на файл; для консольного режима используйте `tg-tunnel-server.exe`. Никаких Python и Go для запуска готового бинарника не нужно. Панель выделяет свободный локальный порт автоматически; откройте полный URL из консоли.
+Скачать: [Releases](https://github.com/isamo09/tg-tunnel/releases). SHA256SUMS.txt — контрольные суммы.
+Для Linux/macOS отдельному бинарнику может потребоваться `chmod +x имя`. Windows требует установленный Microsoft Edge WebView2 Runtime, приложение предложит официальный установщик при отсутствии.
 
-### Обновления и значок
+### Обновление Android поверх установленного приложения
 
-В панели отображается точная версия сборки; при открытии проверяются опубликованные GitHub Releases (включая prerelease). Кнопка «Проверить» повторяет проверку с кешированием, а ссылка ведёт на подходящий файл или страницу релиза. В Android также есть нативная кнопка, работающая при остановленной службе. Установка Android требует системного подтверждения; автоматическое обновление Windows/серверов включается в настройках или флагом. CLI: `-version`, `-check-update`, `-open-browser`.
+Требуется тот же applicationId, тот же сертификат и более высокий versionCode. Приложение проверяет эти условия **до запуска установщика**. CI сравнивает сертификат с предыдущей публикацией и прикладывает `tg-tunnel-android-verification.txt`.
 
-Для локальной сборки всех платформ скриптами `scripts/build.sh` / `scripts/build.ps1` установите Python 3 и Pillow (`python -m pip install Pillow==11.3.0`). Windows EXE из CI содержит значок. В macOS ZIP есть неподписанный `.app`-лаунчер, открывающий Terminal и панель; в Linux ZIP — `install-linux.sh` для локального ярлыка с иконкой. Для отдельно скачанных Linux/macOS бинарников может требоваться `chmod +x <имя>`; на macOS возможна блокировка неподписанного приложения Gatekeeper. Android использует экспериментальный debug APK: подписи разных CI-сборок могут отличаться, тогда обновление поверх старого APK невозможно без общей подписи. Удаление старого приложения сбрасывает настройки. SHA256SUMS.txt содержит контрольные суммы файлов релиза.
+Для постоянной подписи владелец репозитория один раз запускает на своём компьютере `powershell -File scripts/setup-android-signing.ps1` (JDK, GitHub CLI, авторизация владельца). Скрипт создаёт ключ в личном каталоге и отправляет его только как GitHub Actions secrets. Ключ и пароль необходимо сохранить в приватной резервной копии. Старые APK с временной debug-подписью могут потребовать одну переустановку; без исходного ключа обновление поверх невозможно. Без секретов CI продолжит использовать временную debug-подпись.
 
-При обрыве WebSocket код 1006 после получения данных учитывается отдельно от ошибок подключения. Соединение закрывается, Telegram может открыть новое; повторная отправка старого шифрованного потока недопустима. Добавлен WebSocket ping каждые 25 секунд; это не гарантия устранения обрывов на конкретной сети.
+### Сервер и каналы
+
+```bash
+./tg-tunnel-server-linux-amd64 -no-panel -auto-update -update-channel stable
+```
+
+CLI: `-version`, `-check-update`, `-update`, `-auto-update` (opt-in), `-update-channel stable|prerelease`, `-no-panel`. Для установки нужны права записи в каталог бинарника. Обновление сверяет SHA256 и сохраняет предыдущую копию. Под supervisor лучше обновлять вручную по расписанию. Push в main создаёт prerelease, версия без суффикса публикуется через тег или ручной запуск CI с указанием версии. Apple-артефакты прикрепляются отдельными работами.
+
+> Экспериментальный проект. Сборка не подтверждает подключение к реальному Telegram, работу на физическом устройстве или установку обновления на каждой ОС.
 
 ## О проекте
 
@@ -72,7 +58,7 @@ Push в `main` создаёт `v0.4.0-build.N` как prerelease; тег `v0.4.0
 **Статус:** экспериментальные сборки, подробности конкретного запуска в GitHub Actions;
 соединение с настоящим Telegram и эффективность на конкретной сети не проверены.
 
-## Быстрый старт (Windows)
+## Быстрый старт (Windows CLI из исходников)
 
 1. Установите Go 1.24.11 или новее с https://go.dev/dl/.
 2. Распакуйте архив, в PowerShell перейдите в корневой каталог проекта.
@@ -92,14 +78,14 @@ Push в `main` создаёт `v0.4.0-build.N` как prerelease; тег `v0.4.0
 
 Рекомендуется не публиковать секрет и полный URL панели.
 
-## Linux / macOS
+## Linux / macOS (CLI)
 
     go mod download
     go build -buildvcs=false -trimpath -ldflags="-s -w" -o tg-tunnel ./cmd/tg-tunnel
     ./tg-tunnel
 
 Без отдельного бинарника: `go run -buildvcs=false ./cmd/tg-tunnel`.
-Для сборки шести настольных архитектур: `bash scripts/build.sh`.
+Для сборки консольных архитектур: `bash scripts/build.sh`.
 В Windows: `powershell -File scripts/build.ps1` (скрипт выполняйте только в
 разрешённой конфигурации PowerShell). Файлы появятся в dist/.
 
@@ -258,3 +244,7 @@ debug не требуется; приложение iOS пока не реали
 Если возникла ошибка, создайте [Issue](https://github.com/isamo09/tg-tunnel/issues/new/choose).
 Укажите версию программы, ОС, архитектуру и текст ошибки. Не публикуйте
 секрет MTProto, полный адрес веб-панели или другие личные данные.
+
+### Нативная GUI-сборка из исходников
+
+Windows: `go build -ldflags="-H windowsgui" -o tg-tunnel.exe ./cmd/tg-tray`. Linux: установите dev-пакеты GTK3 и WebKitGTK, затем `PKG_CONFIG="$PWD/scripts/pkg-config-webkit" CGO_ENABLED=1 go build -tags desktop -o tg-tunnel ./cmd/tg-tray`. macOS: Xcode Command Line Tools и `CGO_ENABLED=1 go build -tags desktop -o tg-tunnel ./cmd/tg-tray`.

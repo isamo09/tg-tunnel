@@ -5,10 +5,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: Optional explicit version (vMAJOR.MINOR.PATCH or prerelease)
+        required: false
+        type: string
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.4.0-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.5.1-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -78,15 +83,6 @@ jobs:
             cp package/tg-tunnel "release-files/tg-tunnel-server-linux-${GOARCH}"
             cp scripts/install-linux.sh package/install-linux.sh
             chmod +x package/install-linux.sh
-          elif [[ "$GOOS" == darwin ]]; then
-            app="package/TG Tunnel.app/Contents"
-            mkdir -p "$app/MacOS" "$app/Resources"
-            cp package/tg-tunnel "$app/MacOS/tg-tunnel"
-            cp icons/icon.icns "$app/Resources/icon.icns"
-            cp scripts/macos-launcher.sh "$app/MacOS/launch"
-            cp scripts/macos-terminal.command "$app/MacOS/start.command"
-            chmod +x "$app/MacOS/launch" "$app/MacOS/start.command"
-            cp scripts/macos-info.plist "$app/Info.plist"
           fi
           cp LICENSE README.md TEST-REPORT.md package/
           cp -r licenses package/
@@ -94,6 +90,88 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: tg-tunnel-${{ matrix.os }}-${{ matrix.arch }}
+          path: release-files/*
+          if-no-files-found: error
+
+  linux-gui:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: amd64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install native WebKit GTK
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev xvfb xauth
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build embedded Linux desktop
+        env:
+          CGO_ENABLED: '1'
+        run: |
+          set -euo pipefail
+          export PKG_CONFIG="$PWD/scripts/pkg-config-webkit"
+          name="tg-tunnel-desktop-linux-${{ matrix.arch }}"
+          mkdir -p package release-files
+          go build -tags desktop -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "package/tg-tunnel" ./cmd/tg-tray
+          cp package/tg-tunnel "release-files/$name"
+          python -m pip install Pillow==11.3.0
+          python scripts/desktop-icon.py icons
+          cp icons/icon.png package/
+          cp scripts/install-linux-gui.sh package/install-linux.sh
+          cp LICENSE README.md package/
+          (cd package && zip -qr "../release-files/$name.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-desktop-linux-${{ matrix.arch }}
+          path: release-files/*
+          if-no-files-found: error
+
+  mac-gui:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate icon
+        run: |
+          python -m pip install Pillow==11.3.0
+          python scripts/desktop-icon.py icons
+      - name: Build native macOS WebKit apps
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          for arch in amd64 arm64; do
+            name="tg-tunnel-desktop-darwin-$arch"
+            app="package/TG Tunnel.app/Contents"
+            mkdir -p "$app/MacOS" "$app/Resources"
+            CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" go build -tags desktop -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "$app/MacOS/tg-tunnel" ./cmd/tg-tray
+            cp "$app/MacOS/tg-tunnel" "release-files/$name"
+            cp icons/icon.icns "$app/Resources/icon.icns"
+            cp scripts/macos-info.plist "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tg-tunnel' "$app/Info.plist"
+            cp LICENSE README.md package/
+            (cd package && zip -yr "../release-files/$name.zip" .)
+            rm -rf package
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-desktop-macos
           path: release-files/*
           if-no-files-found: error
 
@@ -147,6 +225,35 @@ jobs:
           TG_SIGNING_ALIAS: ${{ secrets.TG_ANDROID_KEY_ALIAS }}
           TG_SIGNING_KEY_PASSWORD: ${{ secrets.TG_ANDROID_KEY_PASSWORD }}
         run: gradle --no-daemon :app:assembleDebug
+      - name: Verify APK and compare previous release signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$signer" verify --print-certs "$apk" > android/APK-VERIFICATION.txt
+          "$aapt" dump badging "$apk" | sed -n '1p' >> android/APK-VERIFICATION.txt
+          if [[ -n "${TG_SIGNING_STORE:-}" ]]; then echo 'Signing: persistent owner key' >> android/APK-VERIFICATION.txt; else echo 'Signing: temporary debug key; upgrades across CI runs are NOT guaranteed' >> android/APK-VERIFICATION.txt; fi
+          prior=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 15 --json tagName,isDraft --jq '.[] | select(.isDraft == false) | .tagName' | grep -Fxv "$TG_VERSION" | head -n1 || true)
+          if [[ -n "$prior" ]] && gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern tg-tunnel-debug.apk --dir "$RUNNER_TEMP/previous-apk"; then
+            old="$RUNNER_TEMP/previous-apk/tg-tunnel-debug.apk"
+            oldcert=$("$signer" verify --print-certs "$old" | grep 'certificate SHA-256 digest:' | sort)
+            newcert=$(grep 'certificate SHA-256 digest:' android/APK-VERIFICATION.txt | sort)
+            oldpkg=$("$aapt" dump badging "$old" | sed -n '1p' | sed -E "s/.*name='([^']+)'.*/\1/")
+            newpkg=$("$aapt" dump badging "$apk" | sed -n '1p' | sed -E "s/.*name='([^']+)'.*/\1/")
+            oldcode=$("$aapt" dump badging "$old" | sed -n '1p' | sed -E "s/.*versionCode='([0-9]+)'.*/\1/")
+            newcode=$("$aapt" dump badging "$apk" | sed -n '1p' | sed -E "s/.*versionCode='([0-9]+)'.*/\1/")
+            if [[ "$oldcert" == "$newcert" && "$oldpkg" == "$newpkg" && "$newcode" -gt "$oldcode" ]]; then
+              echo "Upgrade from $prior: matching signer, package and increasing versionCode (device installation not tested)" >> android/APK-VERIFICATION.txt
+            else
+              echo "Upgrade from $prior: incompatible signer, package or versionCode; cannot promise in-place update" >> android/APK-VERIFICATION.txt
+              echo "::warning::Previous Android APK cannot be upgraded in place with this signing configuration"
+            fi
+          else echo 'No previous APK available for comparison' >> android/APK-VERIFICATION.txt; fi
+          cat android/APK-VERIFICATION.txt
       - name: Remove signing store
         if: always()
         run: rm -f "$RUNNER_TEMP/tg-signing.jks"
@@ -157,6 +264,8 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk package/tg-tunnel-debug.apk
           cp LICENSE README.md package/
           cp android/README.md package/ANDROID-README.md
+          cp android/APK-VERIFICATION.txt package/
+          cp android/APK-VERIFICATION.txt release-files/tg-tunnel-android-verification.txt
           cp -r licenses package/
           cp package/*.apk package/*.aar release-files/
           (cd package && zip -qr ../release-files/tg-tunnel-android.zip .)
@@ -198,8 +307,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: always() && needs.desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
-    needs: [desktop, android]
+    if: always() && needs.desktop.result == 'success' && needs.linux-gui.result == 'success' && needs.android.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    needs: [desktop, linux-gui, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -216,8 +325,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="$TG_VERSION"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid release version"; exit 1; }
           (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
-          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows tray and server)\n- Android: %s\n- iOS library: separate job; attached when available\n\n' "$ANDROID_RESULT" > notes.md
+          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI attached separately\n- Android: %s\n- iOS library: separate job; attached when available\n\n' "$ANDROID_RESULT" > notes.md
+          if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
           release_flags=(--prerelease)
           if [[ "$tag" != *-* ]]; then release_flags=(--latest); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -228,6 +339,9 @@ jobs:
           fi
 
   attach-ios:
+    concurrency:
+      group: apple-attach-${{ github.run_id }}
+      cancel-in-progress: false
     if: always() && needs.release.result == 'success' && needs.ios-library.result == 'success'
     needs: [release, ios-library]
     runs-on: ubuntu-latest
@@ -249,3 +363,29 @@ jobs:
           sed -i '/  tg-tunnel-ios-library.zip$/d' SHA256SUMS.txt
           sha256sum tg-tunnel-ios-library.zip >> SHA256SUMS.txt
           gh release upload "$TG_VERSION" tg-tunnel-ios-library.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
+  attach-mac:
+    if: always() && needs.release.result == 'success' && needs.mac-gui.result == 'success'
+    needs: [release, mac-gui]
+    concurrency:
+      group: apple-attach-${{ github.run_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-desktop-macos
+          path: mac
+      - name: Attach native macOS desktop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd mac
+          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt
+          sed -i '/  tg-tunnel-desktop-darwin-/d' SHA256SUMS.txt
+          sha256sum tg-tunnel-desktop-darwin-* >> SHA256SUMS.txt
+          gh release upload "$TG_VERSION" tg-tunnel-desktop-darwin-* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

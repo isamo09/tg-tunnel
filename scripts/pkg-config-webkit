@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# webview_go's embedded Linux backend uses the WebKit GTK3 API. Ubuntu 24.04
+# packages that API as webkit2gtk-4.1 (libsoup3); map the old pkg-config name.
+set -euo pipefail
+args=()
+for arg in "$@"; do if [[ "$arg" == webkit2gtk-4.0 ]]; then args+=(webkit2gtk-4.1); else args+=("$arg"); fi; done
+exec pkg-config "${args[@]}"

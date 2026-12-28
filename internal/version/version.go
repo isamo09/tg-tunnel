@@ -16,7 +16,7 @@ import (
 )
 
 // Set by -ldflags at release build time.
-var Current = "v0.4.0-dev"
+var Current = "v0.5.0-dev"
 
 // Flavor is desktop for the Windows tray app, server otherwise.
 var Flavor = "server"
@@ -117,6 +117,9 @@ func assetName(goos, arch string) string {
 		}
 		return "tg-tunnel-server-windows-" + arch + ".exe"
 	case "linux", "darwin":
+		if Flavor == "desktop" {
+			return "tg-tunnel-desktop-" + goos + "-" + arch
+		}
 		return "tg-tunnel-" + goos + "-" + arch
 	}
 	return ""

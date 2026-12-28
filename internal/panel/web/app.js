@@ -1,36 +1,27 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let running=false,busy=false,polling=false;
+let running=false,busy=false,polling=false,desktop=false,proxyLink='',updateResult=null,checkBusy=false;
+const native=()=>window.TGNative;
 function bytes(n){let u=0;const units=['Б','КиБ','МиБ','ГиБ','ТиБ'];while(n>=1024&&u<units.length-1){n/=1024;u++}return n.toFixed(u?1:0)+' '+units[u]}
-function render(s){
- running=s.running;$('state').textContent=running?'Прокси запущен':'Прокси остановлен';
- $('dot').classList.toggle('on',running);$('ring').classList.toggle('on',running);
- $('toggle').disabled=busy;$('toggle').setAttribute('aria-label',running?'Остановить прокси':'Запустить прокси');
- $('endpoint').textContent='127.0.0.1:'+s.port;
- $('hint').textContent=running?(s.active?'Есть локальные соединения':'Ожидание подключения Telegram'):'Нажмите кнопку для запуска';
- $('link').value=s.link;$('copy').disabled=!running;
- $('open').classList.toggle('disabled',!running);$('open').setAttribute('aria-disabled',String(!running));
- if(running){$('open').href=s.link}else{$('open').removeAttribute('href')}
- $('active').textContent=s.active;$('connections').textContent=s.wss+' / '+s.tcp;
- $('up').textContent=bytes(s.up);$('down').textContent=bytes(s.down);
- $('fallback').textContent=s.fallback?'Разрешён':'Выключен';$('total').textContent=s.total;$('errors').textContent=s.errors;
- $('interrupted').textContent=s.interrupted;$('interrupt').hidden=!s.lastInterrupt;$('interrupt').textContent=s.lastInterrupt?'Последний обрыв: '+s.lastInterrupt:'';
- $('error').hidden=!s.lastError;$('error').textContent=s.lastError?'Последняя ошибка: '+s.lastError:'';
-}
-async function request(path,method='GET'){
- const r=await fetch('api/'+path,{method,headers:method==='POST'?{'X-Tunnel-Control':'1'}:{},cache:'no-store'});
- if(!r.ok)throw Error(await r.text());return r.json();
-}
-async function refresh(){if(busy||polling)return;polling=true;try{const s=await request('status');if(!busy)render(s)}catch(e){if(!busy){$('state').textContent='Ядро недоступно';$('toggle').disabled=true;$('open').removeAttribute('href');$('open').classList.add('disabled');$('open').setAttribute('aria-disabled','true');$('copy').disabled=true;$('link').value=''}}finally{polling=false}}
-$('toggle').addEventListener('click',async()=>{if(busy)return;busy=true;$('toggle').disabled=true;try{render(await request(running?'stop':'start','POST'))}catch(e){$('error').hidden=false;$('error').textContent=e.message}finally{busy=false;$('toggle').disabled=false}});
-$('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('link').value);$('copy').textContent='Скопировано'}catch(e){$('link').select();$('copy').textContent='Выделено'}setTimeout(()=>$('copy').textContent='Копировать',1500)});
-refresh();setInterval(refresh,2000);
-
-async function checkUpdate(){
- const button=$('check-update'), link=$('update-link');button.disabled=true;link.hidden=true;$('update-status').textContent='Проверка GitHub…';
- try{const r=await request('update?channel='+encodeURIComponent($('update-channel').value),'POST');$('version').textContent=r.current;$('update-status').textContent=r.available?'Доступна '+r.latest+(r.asset?'':' (файл для этой платформы отсутствует)'):(r.latest?'Новых версий нет. Последняя: '+r.latest:'В этом канале пока нет публикаций');if(r.latest&&r.latest!==r.current){link.href=r.download||r.url;link.textContent=r.download?'Скачать '+r.asset:'Открыть релиз';link.hidden=false}}
- catch(e){$('update-status').textContent='Не удалось проверить обновления. Попробуйте позже.'}
- finally{button.disabled=false}
-}
+function render(s){running=s.running;$('state').textContent=running?'Прокси запущен':'Прокси остановлен';$('dot').classList.toggle('on',running);$('ring').classList.toggle('on',running);$('toggle').disabled=busy;$('toggle').setAttribute('aria-label',running?'Остановить прокси':'Запустить прокси');$('endpoint').textContent='127.0.0.1:'+s.port;$('hint').textContent=running?(s.active?'Есть локальные соединения':'Ожидание подключения Telegram'):'Нажмите кнопку для запуска';proxyLink=s.link||'';$('link').textContent=proxyLink||'Ссылка появится после запуска';$('copy').disabled=!running;$('open').classList.toggle('disabled',!running);$('open').setAttribute('aria-disabled',String(!running));if(running){$('open').href=desktop?'#telegram':proxyLink}else{$('open').removeAttribute('href')};$('active').textContent=s.active;$('connections').textContent=s.wss+' / '+s.tcp;$('up').textContent=bytes(s.up);$('down').textContent=bytes(s.down);$('fallback').textContent=s.fallback?'Разрешён':'Выключен';$('total').textContent=s.total;$('errors').textContent=s.errors;$('interrupted').textContent=s.interrupted;$('diag-count').textContent=s.errors+' ошибок · '+s.interrupted+' обрывов';$('interrupt').hidden=!s.lastInterrupt;$('interrupt').textContent=s.lastInterrupt?'Последний обрыв: '+s.lastInterrupt:'';$('error').hidden=!s.lastError;$('error').textContent=s.lastError?'Последняя ошибка: '+s.lastError:'';}
+async function request(path,method='GET'){const r=await fetch('api/'+path,{method,headers:method==='POST'?{'X-Tunnel-Control':'1'}:{},cache:'no-store'});if(!r.ok)throw Error(await r.text());return r.json()}
+const channel=()=>$('update-channel').value;
+function action(action,extra={}){return request('desktop?'+new URLSearchParams({action,channel:channel(),...extra}),'POST')}
+function renderDesktop(s){$('auto-row').hidden=false;$('auto-update').checked=s.auto;$('hide-app').hidden=!s.canHide;$('exit-app').hidden=false;$('install-status').hidden=!s.message;$('install-status').textContent=s.message||'';$('update-link').classList.toggle('disabled',s.busy);if(s.busy)$('update-link').setAttribute('aria-disabled','true');else $('update-link').removeAttribute('aria-disabled')}
+async function refresh(){if(busy||polling)return;polling=true;try{const s=await request('status');if(!busy)render(s);if(desktop)renderDesktop(await request('desktop'))}catch(e){if(!busy){$('state').textContent='Ядро недоступно';$('toggle').disabled=true;$('open').removeAttribute('href');$('open').classList.add('disabled');$('open').setAttribute('aria-disabled','true');$('copy').disabled=true;proxyLink='';$('link').textContent='Ссылка недоступна'}}finally{polling=false}}
+$('toggle').addEventListener('click',async()=>{if(busy)return;busy=true;$('toggle').disabled=true;try{render(await request(running?'stop':'start','POST'))}catch(e){$('diagnostics').open=true;$('error').hidden=false;$('error').textContent=e.message}finally{busy=false;$('toggle').disabled=false}});
+$('open').addEventListener('click',async e=>{if(!running){e.preventDefault();return}if(desktop){e.preventDefault();try{await action('telegram')}catch(e){$('diagnostics').open=true;$('error').hidden=false;$('error').textContent=e.message}}});
+async function copyText(s){if(native()&&typeof native().copyLink==='function'){native().copyLink(s);return true}try{await navigator.clipboard.writeText(s);return true}catch(e){const t=document.createElement('textarea');t.className='copy-helper';t.value=s;t.readOnly=true;document.body.appendChild(t);t.select();let ok=false;try{ok=document.execCommand('copy')}finally{t.remove();window.getSelection()?.removeAllRanges()}return ok}}
+$('copy').addEventListener('click',async()=>{let ok=false;try{ok=await copyText(proxyLink)}catch(e){};$('copy').textContent=ok?'Скопировано':'Не удалось';setTimeout(()=>$('copy').textContent='Копировать',1500)});
+async function checkUpdate(){if(checkBusy)return;checkBusy=true;const button=$('check-update'),link=$('update-link');button.disabled=true;link.hidden=true;$('update-status').textContent='Проверка GitHub…';const selected=channel();try{const r=await request('update?channel='+encodeURIComponent(selected),'POST');if(selected!==channel())return;updateResult=r;$('version').textContent=r.current;$('update-summary').textContent=r.available?'Доступна '+r.latest:'Актуально';$('update-status').textContent=r.available?'Доступна '+r.latest+(r.asset?'':' (файл для этой платформы отсутствует)'):(r.latest?'Новых версий нет. Последняя: '+r.latest:'В этом канале пока нет публикаций');if(r.latest&&r.latest!==r.current){link.href=r.download||r.url;link.textContent=r.available&&r.asset&&(desktop||native())?'Установить':r.download?'Скачать':'Открыть релиз';link.hidden=false}}catch(e){$('update-summary').textContent='Недоступно';$('update-status').textContent='Не удалось проверить обновления. Попробуйте позже.'}finally{button.disabled=false;checkBusy=false;if(selected!==channel())checkUpdate()}}
 $('check-update').addEventListener('click',checkUpdate);
-request('version').then(r=>{$('version').textContent=r.current;$('update-channel').value=r.channel||'stable';checkUpdate()}).catch(()=>{});$('update-channel').addEventListener('change',checkUpdate);
+$('update-link').addEventListener('click',async e=>{if(!updateResult)return;if(desktop||native()){e.preventDefault();if(e.currentTarget.classList.contains('disabled'))return;try{if(desktop){if(updateResult.available&&updateResult.asset){renderDesktop(await action('install'))}else{await action('release')}}else if(updateResult.available&&updateResult.asset){native().openUpdate(channel())}else{location.href=updateResult.download||updateResult.url}}catch(e){$('install-status').hidden=false;$('install-status').textContent=e.message}}});
+$('update-channel').addEventListener('change',async()=>{try{if(desktop){renderDesktop(await action('preferences',{auto:$('auto-update').checked}))}else if(native()){native().setChannel(channel())}}catch(e){$('update-status').textContent=e.message}checkUpdate()});
+$('auto-update').addEventListener('change',async()=>{try{renderDesktop(await action('preferences',{auto:$('auto-update').checked}))}catch(e){$('install-status').hidden=false;$('install-status').textContent=e.message}});
+$('hide-app').addEventListener('click',()=>action('hide').catch(()=>{}));$('exit-app').addEventListener('click',()=>action('exit').catch(()=>{}));
+// No text selection, drag, context menu or touch highlight. Keyboard focus remains visible.
+document.addEventListener('selectstart',e=>{if(!e.target.classList?.contains('copy-helper'))e.preventDefault()});document.addEventListener('contextmenu',e=>e.preventDefault());document.addEventListener('dragstart',e=>e.preventDefault());
+// Android's native bridge provides system-respecting down/up haptic feedback.
+const touchButtons=new Set();document.addEventListener('pointerdown',e=>{if(e.pointerType!=='touch'||!native())return;const b=e.target.closest('button,a,summary,select,input[type=checkbox]');if(!b||b.disabled||b.getAttribute('aria-disabled')==='true')return;touchButtons.add(e.pointerId);native().haptic(true)});document.addEventListener('pointerup',e=>{if(touchButtons.delete(e.pointerId)&&native())native().haptic(false)});document.addEventListener('pointercancel',e=>touchButtons.delete(e.pointerId));
+async function init(){try{const r=await request('version');desktop=r.desktop===true;$('version').textContent=r.current;$('update-channel').value=r.channel||'stable';if(desktop){const state=await request('desktop');$('update-channel').value=state.channel;renderDesktop(state)}else if(native()){const selected=native().getChannel();if(selected==='stable'||selected==='prerelease')$('update-channel').value=selected}}catch(e){};refresh();checkUpdate()}
+init();setInterval(refresh,2000);setInterval(checkUpdate,30*60*1000);

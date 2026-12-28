@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,25 @@ type Panel struct {
 	URL    string
 }
 
-func New(p *core.Proxy, port int) (*Panel, error) {
+// DesktopControls are available only in the authenticated embedded desktop panel.
+type DesktopState struct {
+	Channel string `json:"channel"`
+	Auto    bool   `json:"auto"`
+	CanHide bool   `json:"canHide"`
+	Busy    bool   `json:"busy"`
+	Message string `json:"message"`
+}
+type DesktopControls struct {
+	State       func() DesktopState
+	Preferences func(string, bool) error
+	Install     func(string) error
+	Open        func(string) error
+	Hide        func()
+	Exit        func()
+}
+
+func New(p *core.Proxy, port int) (*Panel, error) { return NewDesktop(p, port, nil) }
+func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, error) {
 	if port < 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid panel port")
 	}
@@ -60,10 +79,83 @@ func New(p *core.Proxy, port int) (*Panel, error) {
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, prefix)
+		if path == "api/desktop" {
+			if desktop == nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == "GET" {
+				json.NewEncoder(w).Encode(desktop.State())
+				return
+			}
+			if r.Method != "POST" {
+				w.WriteHeader(405)
+				return
+			}
+			if r.Header.Get("X-Tunnel-Control") != "1" {
+				w.WriteHeader(403)
+				return
+			}
+			q := r.URL.Query()
+			channel, e := version.NormalizeChannel(q.Get("channel"))
+			if e != nil {
+				http.Error(w, e.Error(), 400)
+				return
+			}
+			switch q.Get("action") {
+			case "preferences":
+				auto, err := strconv.ParseBool(q.Get("auto"))
+				if err != nil {
+					e = err
+				} else {
+					e = desktop.Preferences(channel, auto)
+				}
+			case "install":
+				e = desktop.Install(channel)
+			case "telegram":
+				if link := p.Status().Link; link != "" {
+					e = desktop.Open(link)
+				} else {
+					e = fmt.Errorf("proxy is stopped")
+				}
+			case "release":
+				var result version.Result
+				result, e = version.CheckChannel(r.Context(), channel)
+				if e == nil {
+					e = desktop.Open(result.URL)
+				}
+			case "hide":
+				if desktop.Hide != nil {
+					desktop.Hide()
+				} else {
+					e = fmt.Errorf("hide not available")
+				}
+			case "exit":
+				if desktop.Exit != nil {
+					defer desktop.Exit()
+				}
+			default:
+				e = fmt.Errorf("unknown action")
+			}
+			if e != nil {
+				http.Error(w, e.Error(), 409)
+				return
+			}
+			json.NewEncoder(w).Encode(desktop.State())
+			return
+		}
 		if path == "api/version" || path == "api/update" {
 			w.Header().Set("Content-Type", "application/json")
 			if path == "api/version" && r.Method == "GET" {
-				json.NewEncoder(w).Encode(version.Result{Current: version.Current, URL: version.ReleasesURL, Channel: version.DefaultChannel()})
+				channel := version.DefaultChannel()
+				if desktop != nil {
+					channel = desktop.State().Channel
+				}
+				json.NewEncoder(w).Encode(struct {
+					version.Result
+					Desktop bool `json:"desktop"`
+				}{version.Result{Current: version.Current, URL: version.ReleasesURL, Channel: channel}, desktop != nil})
 				return
 			}
 			if path != "api/update" || r.Method != "POST" {

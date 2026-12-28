@@ -10,9 +10,10 @@ import (
 )
 
 type Config struct {
-	Channel string `json:"channel"`
-	Auto    bool   `json:"auto"`
-	Secret  string `json:"secret"`
+	Channel         string `json:"channel"`
+	ChannelExplicit bool   `json:"channelExplicit"`
+	Auto            bool   `json:"auto"`
+	Secret          string `json:"secret"`
 }
 
 func path(name string) (string, error) {
@@ -40,7 +41,7 @@ func Load(name, channel string) (Config, error) {
 	} else if !os.IsNotExist(e) {
 		return c, e
 	}
-	if c.Channel != "stable" && c.Channel != "prerelease" {
+	if !c.ChannelExplicit || (c.Channel != "stable" && c.Channel != "prerelease") {
 		c.Channel = channel
 	}
 	if c.Secret == "" {
