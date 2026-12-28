@@ -5,8 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"github.com/isamo09/tg-tunnel/internal/loopback"
 	"fmt"
+	"github.com/gorilla/websocket"
+	"github.com/isamo09/tg-tunnel/internal/loopback"
 	"io"
 	"net"
 	"net/url"
@@ -24,18 +25,20 @@ type Config struct {
 	TCPFallback bool           // opt-in, direct Telegram TCP only
 }
 type Stats struct {
-	Running   bool   `json:"running"`
-	Port      int    `json:"port"`
-	Link      string `json:"link"`
-	Active    int64  `json:"active"`
-	Total     int64  `json:"total"`
-	WSS       int64  `json:"wss"`
-	TCP       int64  `json:"tcp"`
-	Up        int64  `json:"up"`
-	Down      int64  `json:"down"`
-	Errors    int64  `json:"errors"`
-	LastError string `json:"lastError"`
-	Fallback  bool   `json:"fallback"`
+	Running       bool   `json:"running"`
+	Port          int    `json:"port"`
+	Link          string `json:"link"`
+	Active        int64  `json:"active"`
+	Total         int64  `json:"total"`
+	WSS           int64  `json:"wss"`
+	TCP           int64  `json:"tcp"`
+	Up            int64  `json:"up"`
+	Down          int64  `json:"down"`
+	Errors        int64  `json:"errors"`
+	LastError     string `json:"lastError"`
+	Interrupted   int64  `json:"interrupted"`
+	LastInterrupt string `json:"lastInterrupt"`
+	Fallback      bool   `json:"fallback"`
 }
 type wire interface {
 	send([]byte) error
@@ -54,6 +57,8 @@ type Proxy struct {
 	total, active, wss, tcp, up, down, fail atomic.Int64
 	errMu                                   sync.Mutex
 	lastError                               string
+	interrupted                             atomic.Int64
+	lastInterrupt                           string
 }
 type run struct {
 	ctx     context.Context
@@ -136,8 +141,9 @@ func (p *Proxy) Status() Stats {
 	defer p.mu.Unlock()
 	p.errMu.Lock()
 	last := p.lastError
+	lastInterrupt := p.lastInterrupt
 	p.errMu.Unlock()
-	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Fallback: p.cfg.TCPFallback}
+	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Interrupted: p.interrupted.Load(), LastInterrupt: lastInterrupt, Fallback: p.cfg.TCPFallback}
 	if p.run != nil {
 		s.Port = p.run.ln.Addr().(*net.TCPAddr).Port
 		q := url.Values{"server": {"127.0.0.1"}, "port": {strconv.Itoa(s.Port)}, "secret": {"dd" + hex.EncodeToString(p.secret)}}
@@ -214,6 +220,7 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 		p.tcp.Add(1)
 	}
 	results := make(chan error, 2)
+	var delivered atomic.Bool
 	go func() {
 		reader := streamReader{c, in}
 		for {
@@ -245,12 +252,24 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 				return
 			}
 			p.down.Add(int64(len(b)))
+			delivered.Store(true)
 		}
 	}()
 	e = <-results
 	c.Close()
 	w.close()
 	<-results
+	// Do not replay an MTProto session: the Telegram client reconnects with fresh keys.
+	if ctx.Err() == nil && kind == "wss" && delivered.Load() && websocket.IsCloseError(e, websocket.CloseAbnormalClosure) {
+		p.interrupted.Add(1)
+		p.errMu.Lock()
+		p.lastInterrupt = fmt.Sprintf("DC%d: %v", r.dc, e)
+		p.errMu.Unlock()
+		return nil
+	}
+	if e != nil && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
+		return fmt.Errorf("DC%d %s: %w", r.dc, kind, e)
+	}
 	return e
 }
 func writeAll(w io.Writer, b []byte) error {

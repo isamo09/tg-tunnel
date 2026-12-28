@@ -179,10 +179,16 @@ func TestWSSBridge(t *testing.T) {
 		t.Fatal(e)
 	}
 	// The forwarding goroutines update counters after successful writes.
-	// Stop joins both goroutines before checking the final byte counts.
-	p.Stop()
+	// Wait for the server to close abnormally and for both forwarding goroutines to exit.
+	if _, e = io.ReadAll(c); e != nil {
+		t.Fatal(e)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for p.Status().Active != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	s := p.Status()
-	if s.WSS != 1 || s.Up != 20 || s.Down != int64(len(response)) {
+	if s.WSS != 1 || s.Up != 20 || s.Down != int64(len(response)) || s.Interrupted != 1 || s.Errors != 0 {
 		t.Fatalf("stats %+v", s)
 	}
 }

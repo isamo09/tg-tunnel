@@ -23,7 +23,7 @@ public final class TunnelService extends Service {
         Notification notification = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("TG Tunnel")
                 .setContentText("Локальная служба прокси")
-                .setSmallIcon(android.R.drawable.stat_sys_upload)
+                .setSmallIcon(R.drawable.ic_tunnel_notification)
                 .setContentIntent(open).setOngoing(true).build();
         startForeground(1,notification);
         startupError = "";

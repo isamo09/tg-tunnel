@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>TG Tunnel</title><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><title>TG Tunnel</title><link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="stylesheet" href="style.css"><script defer src="app.js"></script></head>
 <body><main>
-<header><div class="brand"><span class="mark" aria-hidden="true">T</span><div><h1>TG Tunnel</h1><p>Локальный MTProto · WSS</p></div></div><span class="edition">MVP 0.2</span></header>
+<header><div class="brand"><img class="mark" src="icon.svg" alt=""><div><h1>TG Tunnel</h1><p>Локальный MTProto · WSS</p></div></div><span class="edition" id="version">—</span></header>
 <section class="hero"><div class="statusline"><span id="dot" class="dot"></span><span id="state" role="status">Подключение к панели…</span></div>
 <div class="ring" id="ring"><button id="toggle" aria-label="Запуск или остановка прокси" disabled><svg viewBox="0 0 32 32" width="38" height="38" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M16 3v13M8.2 7.3a12 12 0 1 0 15.6 0"/></svg></button></div>
 <h2 id="endpoint">127.0.0.1:—</h2><p id="hint">Ожидание ядра</p></section>
 <section class="connect"><h2>Подключение Telegram</h2><p>Добавьте локальный MTProto-прокси в клиент Telegram на этом же устройстве.</p><div class="linkrow"><a id="open" class="primary disabled" aria-disabled="true">Открыть Telegram ↗</a><button id="copy" disabled>Копировать</button></div><input id="link" readonly aria-label="Ссылка на прокси" placeholder="Ссылка появится после запуска"></section>
 <section class="metrics" aria-label="Статистика"><div><span>Активные</span><strong id="active">—</strong></div><div><span>WSS / TCP</span><strong id="connections">—</strong></div><div><span>Отправлено</span><strong id="up">—</strong></div><div><span>Получено</span><strong id="down">—</strong></div></section>
-<section class="details"><div><span>Резервный TCP</span><b id="fallback">—</b></div><div><span>Всего соединений</span><b id="total">—</b></div><div><span>Ошибки</span><b id="errors">—</b></div><p id="error" role="alert" hidden></p></section>
-<footer>Локальный интерфейс. Не VPN. Статус запуска не означает, что Telegram подключён.</footer>
+<section class="details"><div><span>Резервный TCP</span><b id="fallback">—</b></div><div><span>Всего соединений</span><b id="total">—</b></div><div><span>Ошибки</span><b id="errors">—</b></div><div><span>Обрывы после обмена данными</span><b id="interrupted">—</b></div><p id="interrupt" hidden></p><p id="error" role="alert" hidden></p></section>
+<section class="details updates"><div><span>Обновления</span><button id="check-update">Проверить</button></div><p id="update-status" role="status">Проверка новых сборок…</p><a id="update-link" hidden>Скачать обновление</a></section><footer>Локальный интерфейс. Не VPN. Статус запуска не означает, что Telegram подключён.</footer>
 </main></body></html>

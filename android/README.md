@@ -1,7 +1,7 @@
 # Android: интеграция через gomobile
 
 Пример приложения Android Studio, не тестировался на телефоне. Проверена
-генерация Java-обёртки через gobind (см. TEST-REPORT.md), сборка AAR/APK не проверена.
+генерация Java-обёртки через gobind (см. TEST-REPORT.md). Предыдущая серия AAR/APK собрана GitHub Actions; статус новой сборки проверяйте в Actions.
 
 ## 1. Подготовка
 
@@ -39,7 +39,7 @@
     adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 Источник Android-обёртки — app/src/main/java/com/example/tgtunnel.
-Не публикуйте debug APK как готовый продукт.
+Debug APK предназначен для испытаний. Установочные ключи разных CI-сборок могут отличаться; для обновления поверх установленного приложения требуется постоянный закрытый ключ подписи.
 
 ## 3. Как запустить
 

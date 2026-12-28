@@ -6,8 +6,8 @@ android {
         applicationId 'com.example.tgtunnel'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.2'
+        versionCode (1000 + (System.getenv("TG_VERSION_CODE") ?: "0").toInteger())
+        versionName (System.getenv('TG_VERSION') ?: 'v0.3.0-dev')
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17

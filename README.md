@@ -1,5 +1,7 @@
 # TG Tunnel
 
+![TG Tunnel](internal/panel/web/icon.svg)
+
 [![Build TG Tunnel](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml/badge.svg)](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -7,7 +9,7 @@
 
 [Скачать сборки](https://github.com/isamo09/tg-tunnel/releases) · [GitHub Actions](https://github.com/isamo09/tg-tunnel/actions) · [Android](android/README.md) · [Отчёт о проверках](TEST-REPORT.md)
 
-> Экспериментальная версия 0.2. Подключение к реальному Telegram и эффективность на конкретной сети не подтверждены.
+> Экспериментальная серия 0.3. Подключение к реальному Telegram и эффективность на конкретной сети не подтверждены.
 
 ## Загрузки
 
@@ -15,14 +17,22 @@
 
 | Платформа | Файл |
 |---|---|
-| Windows x64 | `tg-tunnel-windows-amd64.zip` |
-| Windows ARM64 | `tg-tunnel-windows-arm64.zip` |
-| Linux x64 / ARM64 | `tg-tunnel-linux-amd64.zip` / `tg-tunnel-linux-arm64.zip` |
-| macOS Intel / Apple Silicon | `tg-tunnel-darwin-amd64.zip` / `tg-tunnel-darwin-arm64.zip` |
-| Android APK + AAR | `tg-tunnel-android.zip` |
+| Windows x64 | `tg-tunnel-windows-amd64.exe` / `.zip` |
+| Windows ARM64 | `tg-tunnel-windows-arm64.exe` / `.zip` |
+| Linux x64 / ARM64 | `tg-tunnel-linux-amd64` / `tg-tunnel-linux-arm64` (также ZIP) |
+| macOS Intel / Apple Silicon | `tg-tunnel-darwin-amd64` / `tg-tunnel-darwin-arm64` (также ZIP с .app) |
+| Android APK + AAR | `tg-tunnel-debug.apk`, `tg-tunnel-mobile.aar` / `tg-tunnel-android.zip` |
 | iOS (библиотека, не приложение) | `tg-tunnel-ios-library.zip` |
 
-Чтобы запустить Windows-версию, распакуйте ZIP и выполните `.\tg-tunnel.exe` в PowerShell. Никаких Python и Go для запуска готового бинарника не нужно. Панель выделяет свободный локальный порт автоматически; откройте полный URL из консоли.
+Чтобы запустить Windows-версию, скачайте EXE (или распакуйте ZIP) и запустите файл в PowerShell. Никаких Python и Go для запуска готового бинарника не нужно. Панель выделяет свободный локальный порт автоматически; откройте полный URL из консоли.
+
+### Обновления и значок
+
+В панели отображается точная версия сборки; при открытии проверяются опубликованные GitHub Releases (включая prerelease). Кнопка «Проверить» повторяет проверку с кешированием, а ссылка ведёт на подходящий файл или страницу релиза. В Android также есть нативная кнопка, работающая при остановленной службе. Автоматической установки нет. CLI: `-version`, `-check-update`, `-open-browser`.
+
+Для локальной сборки всех платформ скриптами `scripts/build.sh` / `scripts/build.ps1` установите Python 3 и Pillow (`python -m pip install Pillow==11.3.0`). Windows EXE из CI содержит значок. В macOS ZIP есть неподписанный `.app`-лаунчер, открывающий Terminal и панель; в Linux ZIP — `install-linux.sh` для локального ярлыка с иконкой. Для отдельно скачанных Linux/macOS бинарников может требоваться `chmod +x <имя>`; на macOS возможна блокировка неподписанного приложения Gatekeeper. Android использует экспериментальный debug APK: подписи разных CI-сборок могут отличаться, тогда обновление поверх старого APK невозможно без общей подписи. Удаление старого приложения сбрасывает настройки. SHA256SUMS.txt содержит контрольные суммы файлов релиза.
+
+При обрыве WebSocket код 1006 после получения данных учитывается отдельно от ошибок подключения. Соединение закрывается, Telegram может открыть новое; повторная отправка старого шифрованного потока недопустима. Добавлен WebSocket ping каждые 25 секунд; это не гарантия устранения обрывов на конкретной сети.
 
 ## О проекте
 
@@ -32,7 +42,7 @@
 (лицензия MIT; см. LICENSE). Это не официальный релиз Flowseal, не VPN и не
 клиент Telegram.
 
-**Статус:** исходники, не готовый Android APK. Проверки выполнены на Linux;
+**Статус:** экспериментальные сборки, подробности конкретного запуска в GitHub Actions;
 соединение с настоящим Telegram и эффективность на конкретной сети не проверены.
 
 ## Быстрый старт (Windows)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -89,10 +90,33 @@ func dialWSRoots(ctx context.Context, endpoint, ip string, roots *x509.CertPool)
 		return nil, e
 	}
 	c.SetReadLimit(maxPacket + 64)
-	return &wsWire{c}, nil
+	w := &wsWire{c: c, done: make(chan struct{})}
+	go w.keepalive()
+	return w, nil
 }
 
-type wsWire struct{ c *websocket.Conn }
+type wsWire struct {
+	c    *websocket.Conn
+	done chan struct{}
+	once sync.Once
+}
+
+// Control frames can be written concurrently with the data writer in Gorilla.
+func (w *wsWire) keepalive() {
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.done:
+			return
+		case <-ticker.C:
+			if e := w.c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); e != nil {
+				w.close()
+				return
+			}
+		}
+	}
+}
 
 func (w *wsWire) send(b []byte) error {
 	w.c.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -111,7 +135,7 @@ func (w *wsWire) recv() ([]byte, error) {
 	}
 	return b, nil
 }
-func (w *wsWire) close() { w.c.Close() }
+func (w *wsWire) close() { w.once.Do(func() { close(w.done); w.c.Close() }) }
 
 type tcpWire struct{ c net.Conn }
 

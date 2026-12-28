@@ -51,6 +51,10 @@ func TestPanel(t *testing.T) {
 			}
 		}
 	}
+	call("GET", "icon.svg", "", false, 200)
+	call("GET", "api/version", "", false, 200)
+	call("GET", "api/update", "", true, 405)
+	call("POST", "api/update", "", false, 403)
 	call("POST", "api/start", "", false, 403)
 	call("POST", "api/start", "https://example.com", true, 403)
 	call("GET", "api/start", "", true, 405)

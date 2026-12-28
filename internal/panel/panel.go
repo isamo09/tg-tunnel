@@ -13,6 +13,7 @@ import (
 
 	"github.com/isamo09/tg-tunnel/internal/core"
 	"github.com/isamo09/tg-tunnel/internal/loopback"
+	"github.com/isamo09/tg-tunnel/internal/version"
 )
 
 //go:embed web/*
@@ -59,6 +60,28 @@ func New(p *core.Proxy, port int) (*Panel, error) {
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, prefix)
+		if path == "api/version" || path == "api/update" {
+			w.Header().Set("Content-Type", "application/json")
+			if path == "api/version" && r.Method == "GET" {
+				json.NewEncoder(w).Encode(version.Result{Current: version.Current, URL: version.ReleasesURL})
+				return
+			}
+			if path != "api/update" || r.Method != "POST" {
+				w.WriteHeader(405)
+				return
+			}
+			if r.Header.Get("X-Tunnel-Control") != "1" {
+				w.WriteHeader(403)
+				return
+			}
+			result, e := version.Check(r.Context())
+			if e != nil {
+				http.Error(w, e.Error(), 502)
+				return
+			}
+			json.NewEncoder(w).Encode(result)
+			return
+		}
 		if path == "api/status" || path == "api/start" || path == "api/stop" {
 			if path == "api/status" {
 				if r.Method != "GET" {
@@ -91,7 +114,7 @@ func New(p *core.Proxy, port int) (*Panel, error) {
 			w.WriteHeader(405)
 			return
 		}
-		if path != "" && path != "style.css" && path != "app.js" {
+		if path != "" && path != "style.css" && path != "app.js" && path != "icon.svg" {
 			http.NotFound(w, r)
 			return
 		}

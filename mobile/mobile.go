@@ -2,11 +2,13 @@
 package mobile
 
 import (
+	"context"
 	"encoding/json"
 	"sync"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
 	"github.com/isamo09/tg-tunnel/internal/panel"
+	"github.com/isamo09/tg-tunnel/internal/version"
 )
 
 var mu sync.Mutex
@@ -75,4 +77,14 @@ func Status() string {
 	}
 	b, _ := json.Marshal(proxy.Status())
 	return string(b)
+}
+
+// CheckUpdates returns a JSON release result; call from a worker thread.
+func CheckUpdates() (string, error) {
+	r, e := version.Check(context.Background())
+	if e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(r)
+	return string(b), e
 }

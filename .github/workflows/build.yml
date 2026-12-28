@@ -7,13 +7,16 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v0.3.0-build.{0}', github.run_number) }}
+  TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -38,6 +41,18 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Generate shared desktop icon
+        run: |
+          python -m pip install Pillow==11.3.0
+          python scripts/desktop-icon.py icons
+      - name: Install Windows resource compiler
+        if: matrix.os == 'windows'
+        run: |
+          go install github.com/tc-hib/go-winres@v0.3.3
+          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel' --original-filename tg-tunnel.exe
       - name: Cross-compile and package
         env:
           GOOS: ${{ matrix.os }}
@@ -47,17 +62,32 @@ jobs:
         run: |
           set -euo pipefail
           name="tg-tunnel-${GOOS}-${GOARCH}"
-          mkdir -p package
+          mkdir -p package release-files
           ext=""
           if [[ "$GOOS" == windows ]]; then ext=".exe"; fi
-          go build -buildvcs=false -trimpath -ldflags="-s -w" -o "package/tg-tunnel${ext}" ./cmd/tg-tunnel
+          go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "package/tg-tunnel${ext}" ./cmd/tg-tunnel
+          cp "package/tg-tunnel${ext}" "release-files/${name}${ext}"
+          cp icons/icon.png package/
+          if [[ "$GOOS" == linux ]]; then
+            cp scripts/install-linux.sh package/install-linux.sh
+            chmod +x package/install-linux.sh
+          elif [[ "$GOOS" == darwin ]]; then
+            app="package/TG Tunnel.app/Contents"
+            mkdir -p "$app/MacOS" "$app/Resources"
+            cp package/tg-tunnel "$app/MacOS/tg-tunnel"
+            cp icons/icon.icns "$app/Resources/icon.icns"
+            cp scripts/macos-launcher.sh "$app/MacOS/launch"
+            cp scripts/macos-terminal.command "$app/MacOS/start.command"
+            chmod +x "$app/MacOS/launch" "$app/MacOS/start.command"
+            cp scripts/macos-info.plist "$app/Info.plist"
+          fi
           cp LICENSE README.md TEST-REPORT.md package/
           cp -r licenses package/
-          (cd package && zip -qr "../${name}.zip" .)
+          (cd package && zip -qr "../release-files/${name}.zip" .)
       - uses: actions/upload-artifact@v4
         with:
           name: tg-tunnel-${{ matrix.os }}-${{ matrix.arch }}
-          path: tg-tunnel-*.zip
+          path: release-files/*
           if-no-files-found: error
 
   android:
@@ -91,23 +121,26 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           go get -tool golang.org/x/mobile/cmd/gobind@$version
           gomobile init
-          gomobile bind -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
+          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
       - name: Build debug APK
         working-directory: android
+        env:
+          TG_VERSION_CODE: ${{ github.run_number }}
         run: gradle --no-daemon :app:assembleDebug
       - name: Package Android artifacts
         run: |
-          mkdir -p package
+          mkdir -p package release-files
           cp android/app/libs/mobile.aar package/tg-tunnel-mobile.aar
           cp android/app/build/outputs/apk/debug/app-debug.apk package/tg-tunnel-debug.apk
           cp LICENSE README.md package/
           cp android/README.md package/ANDROID-README.md
           cp -r licenses package/
-          (cd package && zip -qr ../tg-tunnel-android.zip .)
+          cp package/*.apk package/*.aar release-files/
+          (cd package && zip -qr ../release-files/tg-tunnel-android.zip .)
       - uses: actions/upload-artifact@v4
         with:
           name: tg-tunnel-android
-          path: tg-tunnel-android.zip
+          path: release-files/*
           if-no-files-found: error
 
   ios-library:
@@ -118,6 +151,8 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
+      - name: Test macOS
+        run: go test -count=1 ./... && go vet ./...
       - name: Build XCFramework
         shell: bash
         run: |
@@ -129,7 +164,7 @@ jobs:
           go get -tool golang.org/x/mobile/cmd/gobind@$version
           gomobile init
           mkdir -p package
-          gomobile bind -target=ios,iossimulator -o package/TGTunnel.xcframework ./mobile
+          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios,iossimulator -o package/TGTunnel.xcframework ./mobile
           cp LICENSE README.md package/
           cp -r licenses package/
           (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
@@ -140,7 +175,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: always() && needs.desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    if: always() && needs.desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     needs: [desktop, android, ios-library]
     runs-on: ubuntu-latest
     permissions:
@@ -158,15 +193,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            tag="$GITHUB_REF_NAME"
-          else
-            tag="v0.2.0-build.$GITHUB_RUN_NUMBER"
-          fi
+          tag="$TG_VERSION"
+          (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
           printf 'Experimental build. Real Telegram connectivity has not been verified.\n\n- Desktop: success\n- Android: %s\n- iOS library: %s\n\n' "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" release/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$tag" release/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           else
-            gh release create "$tag" release/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md --prerelease
+            gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md --prerelease
           fi

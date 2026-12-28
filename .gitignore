@@ -4,3 +4,4 @@
 /android/app/build/
 /android/app/libs/*.aar
 *.exe
+*.syso

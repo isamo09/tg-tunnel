@@ -14,6 +14,7 @@ function render(s){
  $('active').textContent=s.active;$('connections').textContent=s.wss+' / '+s.tcp;
  $('up').textContent=bytes(s.up);$('down').textContent=bytes(s.down);
  $('fallback').textContent=s.fallback?'Разрешён':'Выключен';$('total').textContent=s.total;$('errors').textContent=s.errors;
+ $('interrupted').textContent=s.interrupted;$('interrupt').hidden=!s.lastInterrupt;$('interrupt').textContent=s.lastInterrupt?'Последний обрыв: '+s.lastInterrupt:'';
  $('error').hidden=!s.lastError;$('error').textContent=s.lastError?'Последняя ошибка: '+s.lastError:'';
 }
 async function request(path,method='GET'){
@@ -24,3 +25,12 @@ async function refresh(){if(busy||polling)return;polling=true;try{const s=await 
 $('toggle').addEventListener('click',async()=>{if(busy)return;busy=true;$('toggle').disabled=true;try{render(await request(running?'stop':'start','POST'))}catch(e){$('error').hidden=false;$('error').textContent=e.message}finally{busy=false;$('toggle').disabled=false}});
 $('copy').addEventListener('click',async()=>{try{await navigator.clipboard.writeText($('link').value);$('copy').textContent='Скопировано'}catch(e){$('link').select();$('copy').textContent='Выделено'}setTimeout(()=>$('copy').textContent='Копировать',1500)});
 refresh();setInterval(refresh,2000);
+
+async function checkUpdate(){
+ const button=$('check-update'), link=$('update-link');button.disabled=true;link.hidden=true;$('update-status').textContent='Проверка GitHub…';
+ try{const r=await request('update','POST');$('version').textContent=r.current;$('update-status').textContent=r.available?'Доступна '+r.latest+(r.asset?'':' (файл для этой платформы отсутствует)'):'Установлена актуальная версия: '+r.current;if(r.available){link.href=r.download||r.url;link.textContent=r.download?'Скачать '+r.asset:'Открыть релиз';link.hidden=false}}
+ catch(e){$('update-status').textContent='Не удалось проверить обновления. Попробуйте позже.'}
+ finally{button.disabled=false}
+}
+$('check-update').addEventListener('click',checkUpdate);
+request('version').then(r=>$('version').textContent=r.current).catch(()=>{});checkUpdate();

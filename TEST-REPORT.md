@@ -74,3 +74,7 @@ AAR не собран. Сценарий сборки в android/README.md тре
 - НЕ ПРОВЕРЕНО: WSAEACCES непосредственно на Windows (исправление использует
   общий fallback на любой сбой bind); GitHub Actions ещё не запускались;
   Android/iOS артефакты и настоящий Telegram не проверены.
+
+## Серия 0.3 — локальная проверка
+
+На Linux Go 1.24.11: `go test -race -count=20 ./...`, `go vet ./...` и actionlint для workflow прошли. Проверены локальный WSS обмен и отдельный учёт close 1006 после обмена, API версии и защита update endpoint, выбор свежего prerelease по числовому номеру сборки на тестовом HTTP-сервере. SVG превью и PNG проверены; Windows ARM64 COFF-ресурс собран и слинкован в EXE. Живой Telegram, запуск новой Android/macOS сборки и проверка обновлений с телефона не проверялись. Предыдущий GitHub run 52250181904: Linux/Windows тесты, Android AAR/APK и iOS XCFramework прошли, macOS-тест был отменён, desktop/release пропущены.
