@@ -127,3 +127,16 @@ func DownloadUpdate(channel, directory string, pathVersion string) (string, erro
 	}
 	return version.Download(context.Background(), r, directory)
 }
+
+// DownloadCandidate is only used on a user-confirmed Android channel selection.
+// The Android app checks certificate, package name and increasing versionCode.
+func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
+	r, e := version.CheckChannel(context.Background(), channel)
+	if e != nil {
+		return "", e
+	}
+	if r.Latest != pathVersion || r.Latest == r.Current || r.Asset != "tg-tunnel-debug.apk" {
+		return "", fmt.Errorf("release changed or incompatible asset; check again")
+	}
+	return version.DownloadCandidate(context.Background(), r, directory)
+}

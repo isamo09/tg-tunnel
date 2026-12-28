@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -25,13 +26,17 @@ type sample struct {
 	last, retry        time.Time
 }
 type selector struct {
-	mu         sync.Mutex
-	samples    map[strategyKey]sample
-	selections map[route]int
-	last       string
-	switches   int64
-	rate       float64
-	latency    float64
+	mu          sync.Mutex
+	samples     map[strategyKey]sample
+	selections  map[route]int
+	preferred   map[route]string
+	lastChosen  map[route]string
+	lastExplore map[route]time.Time
+	mode        string
+	last        string
+	switches    int64
+	rate        float64
+	latency     float64
 }
 
 func key(r route, s strategy) strategyKey { return strategyKey{r.dc, r.media, r.test, s.name} }
@@ -39,35 +44,43 @@ func (a *selector) ordered(r route, ss []strategy, now time.Time) []strategy {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	out := append([]strategy(nil), ss...)
-	if a.selections == nil {
-		a.selections = map[route]int{}
+	if a.preferred == nil {
+		a.preferred = map[route]string{}
+		a.lastExplore = map[route]time.Time{}
 	}
-	a.selections[r]++
-	explore := a.selections[r]%6 == 0
+	if a.lastExplore[r].IsZero() {
+		a.lastExplore[r] = now
+	}
+	preferred := a.preferred[r]
+	// Keep a working route stable. Explore at most once in five minutes per DC.
+	explore := !now.Before(a.lastExplore[r].Add(5 * time.Minute))
 	score := func(s strategy) float64 {
 		v := a.samples[key(r, s)]
 		if now.Before(v.retry) {
 			return -1e9 - v.retry.Sub(now).Seconds()
 		}
-		if v.attempts == 0 {
-			if explore {
-				return 2e6
-			}
-			return -1
-		} // try baseline first, then explore new strategies
+		if a.mode != "" && a.mode != "auto" && s.matches(a.mode) {
+			return 1e7
+		}
+		if explore && v.attempts == 0 {
+			return 1e6
+		}
 		if v.failures > 0 {
-			if explore && now.Sub(v.last) > 30*time.Second {
-				return 1e5
-			}
 			return -100 - float64(v.failures)*35
 		}
-		if now.Sub(v.last) > 3*time.Minute {
-			return 1e6
-		} // periodically retry
-		// Prefer proven speed, low first-response latency and successful sessions.
-		return 100 + math.Log1p(v.rate/1024)*12 - v.latency/120 - float64(v.failures)*35
+		if v.attempts == 0 {
+			return -1
+		}
+		bonus := 0.0
+		if s.name == preferred {
+			bonus = 60
+		}
+		return 100 + bonus + math.Log1p(v.rate/1024)*12 - v.latency/120
 	}
 	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
+	if explore {
+		a.lastExplore[r] = now
+	}
 	return out
 }
 func (a *selector) observe(r route, s strategy, now time.Time, latency time.Duration, rate float64, failed bool) {
@@ -86,10 +99,26 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 		if n > 5 {
 			n = 5
 		}
-		v.retry = now.Add(time.Duration(1<<n) * time.Second)
+		v.retry = now.Add(time.Duration(1<<n) * 5 * time.Second)
+		if a.preferred[r] == s.name && v.failures >= 2 {
+			delete(a.preferred, r)
+		}
 	} else {
 		v.failures = 0
 		v.retry = time.Time{}
+		if a.preferred == nil {
+			a.preferred = map[route]string{}
+			a.lastExplore = map[route]time.Time{}
+		}
+		old := a.preferred[r]
+		if old == "" || old == s.name || a.samples[strategyKey{r.dc, r.media, r.test, old}].failures > 0 {
+			a.preferred[r] = s.name
+		} else {
+			prev := a.samples[strategyKey{r.dc, r.media, r.test, old}]
+			if rate > 0 && prev.rate > 0 && rate > prev.rate*1.6 {
+				a.preferred[r] = s.name
+			}
+		}
 		if latency > 0 {
 			m := float64(latency.Milliseconds())
 			if v.latency == 0 {
@@ -108,13 +137,17 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 	}
 	a.samples[k] = v
 }
-func (a *selector) chosen(s strategy) {
+func (a *selector) chosen(r route, s strategy) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.lastChosen == nil {
+		a.lastChosen = map[route]string{}
+	}
+	if old := a.lastChosen[r]; old != "" && old != s.name {
+		a.switches++
+	}
+	a.lastChosen[r] = s.name
 	if a.last != s.name {
-		if a.last != "" {
-			a.switches++
-		}
 		a.rate = 0
 		a.latency = 0
 	}
@@ -130,10 +163,44 @@ func (a *selector) reset() {
 	defer a.mu.Unlock()
 	a.samples = nil
 	a.selections = nil
+	a.preferred = nil
+	a.lastChosen = nil
+	a.lastExplore = nil
 	a.last = ""
 	a.switches = 0
 	a.rate = 0
 	a.latency = 0
+}
+
+var routeModes = []string{"auto", "DNS", "IP", "IPv4", "IPv6", "TLS 1.2", "TLS 1.3", "TLS records", "TLS split", "IP + TLS split", "IP + TLS records", "TCP"}
+
+func (s strategy) matches(mode string) bool {
+	if mode == "TCP" {
+		return s.tcp
+	}
+	return strings.HasSuffix(s.name, " / "+mode)
+}
+func (p *Proxy) SetRouteMode(mode string) error {
+	for _, v := range routeModes {
+		if v == mode {
+			p.selectRoute.mu.Lock()
+			p.selectRoute.mode = mode
+			p.selectRoute.mu.Unlock()
+			if mode == "TCP" {
+				p.SetTCPFallback(true)
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown route preference")
+}
+func (p *Proxy) RouteMode() string {
+	p.selectRoute.mu.Lock()
+	defer p.selectRoute.mu.Unlock()
+	if p.selectRoute.mode == "" {
+		return "auto"
+	}
+	return p.selectRoute.mode
 }
 
 func (p *Proxy) strategies(r route) []strategy {
@@ -182,7 +249,6 @@ type trackedWire struct {
 	n           int64
 	finished    bool
 	sends       int
-	watchdog    *time.Timer
 	lastReport  time.Time
 	reportBytes int64
 }
@@ -195,8 +261,8 @@ func (w *trackedWire) recv() ([]byte, error) {
 		now := time.Now()
 		if w.first.IsZero() {
 			w.first = now
-			if w.watchdog != nil {
-				w.watchdog.Stop()
+			if !w.finished {
+				w.a.observe(w.r, w.s, now, w.first.Sub(w.since), 0, false)
 			}
 			w.lastReport = now
 		}
@@ -220,27 +286,11 @@ func (w *trackedWire) recv() ([]byte, error) {
 func (w *trackedWire) send(b []byte) error {
 	w.mu.Lock()
 	w.sends++
-	if w.sends == 2 && w.first.IsZero() && !w.finished {
-		w.watchdog = time.AfterFunc(20*time.Second, func() {
-			w.mu.Lock()
-			expired := w.first.IsZero() && !w.finished
-			w.mu.Unlock()
-			if expired {
-				w.wire.close()
-			}
-		})
-	}
 	w.mu.Unlock()
 	return w.wire.send(b)
 }
-func (w *trackedWire) close() {
-	w.mu.Lock()
-	if w.watchdog != nil {
-		w.watchdog.Stop()
-	}
-	w.mu.Unlock()
-	w.wire.close()
-}
+func (w *trackedWire) requested() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.sends > 1 }
+func (w *trackedWire) close()          { w.wire.close() }
 func (w *trackedWire) finish(upstreamFailure bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -248,9 +298,7 @@ func (w *trackedWire) finish(upstreamFailure bool) {
 		return
 	}
 	w.finished = true
-	if w.watchdog != nil {
-		w.watchdog.Stop()
-	}
+
 	if upstreamFailure {
 		w.a.observe(w.r, w.s, time.Now(), 0, 0, true)
 		return

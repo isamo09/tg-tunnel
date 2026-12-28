@@ -27,14 +27,18 @@ type Panel struct {
 
 // DesktopControls are available only in the authenticated embedded desktop panel.
 type DesktopState struct {
-	Channel string `json:"channel"`
-	Auto    bool   `json:"auto"`
-	CanHide bool   `json:"canHide"`
-	Busy    bool   `json:"busy"`
-	Message string `json:"message"`
+	Channel   string `json:"channel"`
+	Debug     bool   `json:"debug"`
+	WebResize bool   `json:"webResize"`
+	Auto      bool   `json:"auto"`
+	CanHide   bool   `json:"canHide"`
+	Busy      bool   `json:"busy"`
+	Message   string `json:"message"`
 }
 type DesktopControls struct {
 	State       func() DesktopState
+	Debug       func(bool) error
+	Resize      func(int, int) error
 	Preferences func(string, bool) error
 	Install     func(string) error
 	Open        func(string) error
@@ -111,6 +115,21 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 				} else {
 					e = desktop.Preferences(channel, auto)
 				}
+			case "debug":
+				enabled, err := strconv.ParseBool(q.Get("enabled"))
+				if err != nil {
+					e = err
+				} else if desktop.Debug != nil {
+					e = desktop.Debug(enabled)
+				}
+			case "resize":
+				width, err := strconv.Atoi(q.Get("width"))
+				height, err2 := strconv.Atoi(q.Get("height"))
+				if err != nil || err2 != nil {
+					e = fmt.Errorf("invalid size")
+				} else if desktop.Resize != nil && desktop.State().WebResize {
+					e = desktop.Resize(width, height)
+				}
 			case "install":
 				e = desktop.Install(channel)
 			case "telegram":
@@ -186,6 +205,11 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 			switch r.URL.Query().Get("action") {
 			case "reset":
 				p.ResetStrategies()
+			case "select":
+				if e := p.SetRouteMode(r.URL.Query().Get("mode")); e != nil {
+					http.Error(w, e.Error(), 400)
+					return
+				}
 			case "tcp":
 				enabled, e := strconv.ParseBool(r.URL.Query().Get("enabled"))
 				if e != nil {

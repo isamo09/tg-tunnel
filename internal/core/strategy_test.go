@@ -39,7 +39,7 @@ func TestStrategySelection(t *testing.T) {
 			t.Fatal("baseline")
 		}
 	}
-	if a.ordered(r, s, now)[0].name != "b" {
+	if a.ordered(r, s, now.Add(5*time.Minute))[0].name != "b" {
 		t.Fatal("periodic exploration")
 	}
 }
@@ -110,5 +110,28 @@ func TestRecordSplitTLSServer(t *testing.T) {
 	b, e := w.recv()
 	if e != nil || string(b) != "ok" {
 		t.Fatalf("TLS fragmented handshake: %q %v", b, e)
+	}
+}
+
+func TestManualRoutePreference(t *testing.T) {
+	p, e := New(Config{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r := route{dc: 2}
+	if e = p.SetRouteMode("IPv4"); e != nil {
+		t.Fatal(e)
+	}
+	if s := p.selectRoute.ordered(r, p.strategies(r), time.Now())[0]; !s.matches("IPv4") {
+		t.Fatalf("manual route not selected: %s", s.name)
+	}
+	if e = p.SetRouteMode("IP"); e != nil {
+		t.Fatal(e)
+	} // no fixed IP: falls back to available variants
+	if len(p.selectRoute.ordered(r, p.strategies(r), time.Now())) == 0 {
+		t.Fatal("no fallback")
+	}
+	if e = p.SetRouteMode("invalid"); e == nil {
+		t.Fatal("accepted invalid preference")
 	}
 }

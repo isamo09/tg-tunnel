@@ -1,0 +1,45 @@
+// Linux CI browser smoke test. Uses only Node's built-in CDP WebSocket and installed Chrome.
+import {spawn} from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const dir=await fs.mkdtemp(path.join(os.tmpdir(),'tg-panel-'));
+const proxy=spawn(process.argv[2],['-port','0','-web-port','0'],{env:{...process.env,XDG_CONFIG_HOME:dir},stdio:['ignore','pipe','pipe']});
+let output='';proxy.stdout.on('data',x=>output+=x.toString());proxy.stderr.on('data',x=>output+=x.toString());
+let chrome,ws;
+try{
+ let url;
+ for(let i=0;i<100&&!url;i++){url=output.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//)?.[0];if(!url)await sleep(100)}
+ assert.ok(url,'local panel did not start');
+ chrome=spawn(process.env.CHROME_BIN||'google-chrome',['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+dir+'/chrome','--window-size=1100,850','about:blank'],{stdio:'ignore'});
+ let port;
+ for(let i=0;i<100&&!port;i++){try{port=(await fs.readFile(dir+'/chrome/DevToolsActivePort','utf8')).split('\n')[0]}catch{};if(!port)await sleep(100)}
+ assert.ok(port,'Chrome CDP did not start');
+ const pages=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
+ ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
+ await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true})});
+ let id=0;const inflight=new Map();
+ ws.addEventListener('message',e=>{const r=JSON.parse(e.data);if(r.id&&inflight.has(r.id)){const f=inflight.get(r.id);inflight.delete(r.id);r.error?f.reject(r.error):f.resolve(r.result)}});
+ const send=(method,params={})=>new Promise((resolve,reject)=>{const n=++id;inflight.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}))});
+ const evalJS=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value};
+ await send('Emulation.setDeviceMetricsOverride',{width:1100,height:800,deviceScaleFactor:1,mobile:false});
+ await send('Page.navigate',{url});
+ let ready=false;for(let i=0;i<100&&!ready;i++){try{ready=await evalJS("!!document.getElementById('toggle')&&!document.getElementById('toggle').disabled")}catch{};if(!ready)await sleep(100)}
+ assert.ok(ready,'panel did not render');
+ assert.equal(await evalJS("document.getElementById('diagnostics').hidden"),true);
+ const before=await evalJS("document.querySelector('.hero').getBoundingClientRect().height");
+ await evalJS("document.getElementById('menu-button').click();document.getElementById('debug-toggle').click()");
+ assert.equal(await evalJS("document.getElementById('diagnostics').hidden"),false);
+ await evalJS("document.getElementById('diagnostics').open=true;document.getElementById('strategies').open=true");
+ assert.equal(await evalJS("document.querySelector('.hero').getBoundingClientRect().height"),before,'hero stretched by debug accordion');
+ await evalJS("document.getElementById('open-routes').click();document.querySelector('[data-route=IPv4]').click()");
+ await sleep(500);
+ assert.equal(await evalJS("document.querySelector('[data-route=IPv4]').getAttribute('aria-pressed')"),'true');
+ await evalJS("document.getElementById('modal-close').click();document.getElementById('menu-button').click();document.getElementById('open-updates').click()");
+ assert.equal(await evalJS("document.getElementById('updates-pane').hidden"),false);
+ await send('Emulation.setDeviceMetricsOverride',{width:390,height:780,deviceScaleFactor:1,mobile:true});
+ assert.equal(await evalJS("document.documentElement.scrollWidth <= innerWidth"),true,'mobile horizontal overflow');
+ console.log('Panel smoke passed: debug, independent columns, route selection, update modal and mobile width');
+}finally{ws?.close();chrome?.kill();proxy.kill();await sleep(200);await fs.rm(dir,{recursive:true,force:true}).catch(()=>{})}

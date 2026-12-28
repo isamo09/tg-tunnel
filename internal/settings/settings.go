@@ -13,6 +13,9 @@ type Config struct {
 	Channel         string `json:"channel"`
 	ChannelExplicit bool   `json:"channelExplicit"`
 	Auto            bool   `json:"auto"`
+	Debug           bool   `json:"debug"`
+	Width           int    `json:"width"`
+	Height          int    `json:"height"`
 	Secret          string `json:"secret"`
 }
 

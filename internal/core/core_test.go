@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -234,6 +235,11 @@ func TestTLSVerification(t *testing.T) {
 	}
 }
 
+type failedHeaderWire struct{}
+
+func (failedHeaderWire) send([]byte) error     { return io.ErrClosedPipe }
+func (failedHeaderWire) recv() ([]byte, error) { return nil, io.EOF }
+func (failedHeaderWire) close()                {}
 func TestTCPBridge(t *testing.T) {
 	// Inject a local test TCP endpoint; never contacts Telegram.
 	ln, e := net.Listen("tcp4", "127.0.0.1:0")
@@ -282,7 +288,11 @@ func TestTCPBridge(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	var connectCalls atomic.Int32
 	p.connect = func(ctx context.Context, _ route) (wire, string, error) {
+		if connectCalls.Add(1) == 1 {
+			return failedHeaderWire{}, "tcp", nil
+		}
 		c, e := (&net.Dialer{}).DialContext(ctx, "tcp", ln.Addr().String())
 		if e != nil {
 			return nil, "", e
@@ -314,6 +324,9 @@ func TestTCPBridge(t *testing.T) {
 	}
 	if e = <-result; e != nil {
 		t.Fatal(e)
+	}
+	if connectCalls.Load() != 2 {
+		t.Fatal("header retry not attempted")
 	}
 	if p.Status().TCP != 1 {
 		t.Fatal("TCP counter")

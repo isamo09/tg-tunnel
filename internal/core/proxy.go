@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -25,6 +26,8 @@ type Config struct {
 	TCPFallback bool           // opt-in, direct Telegram TCP only
 }
 type Stats struct {
+	RouteMode        string  `json:"routeMode"`
+	ClientClosed     int64   `json:"clientClosed"`
 	Running          bool    `json:"running"`
 	Port             int     `json:"port"`
 	Link             string  `json:"link"`
@@ -64,6 +67,7 @@ type Proxy struct {
 	errMu                                   sync.Mutex
 	lastError                               string
 	interrupted                             atomic.Int64
+	clientClosed                            atomic.Int64
 	lastInterrupt                           string
 }
 type run struct {
@@ -151,6 +155,8 @@ func (p *Proxy) Status() Stats {
 	lastInterrupt := p.lastInterrupt
 	p.errMu.Unlock()
 	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Interrupted: p.interrupted.Load(), LastInterrupt: lastInterrupt, Fallback: p.tcpFallback.Load()}
+	s.RouteMode = p.RouteMode()
+	s.ClientClosed = p.clientClosed.Load()
 	s.Strategy, s.StrategySwitches, s.StrategyRate, s.StrategyLatency = p.selectRoute.snapshot()
 	if p.run != nil {
 		s.Port = p.run.ln.Addr().(*net.TCPAddr).Port
@@ -159,8 +165,17 @@ func (p *Proxy) Status() Stats {
 	}
 	return s
 }
-func (p *Proxy) SetTCPFallback(enabled bool) { p.tcpFallback.Store(enabled) }
-func (p *Proxy) ResetStrategies()            { p.selectRoute.reset() }
+func (p *Proxy) SetTCPFallback(enabled bool) {
+	p.tcpFallback.Store(enabled)
+	if !enabled {
+		p.selectRoute.mu.Lock()
+		if p.selectRoute.mode == "TCP" {
+			p.selectRoute.mode = "auto"
+		}
+		p.selectRoute.mu.Unlock()
+	}
+}
+func (p *Proxy) ResetStrategies() { p.selectRoute.reset() }
 func (p *Proxy) record(e error) {
 	p.fail.Add(1)
 	p.errMu.Lock()
@@ -203,30 +218,55 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	init := make([]byte, 64)
 	if _, e := io.ReadFull(c, init); e != nil {
-		return e
+		if ctx.Err() == nil {
+			p.clientClosed.Add(1)
+		}
+		return nil
 	}
 	r, in, out, e := acceptInit(init, p.secret)
 	if e != nil {
 		return e
 	}
 	c.SetReadDeadline(time.Time{})
-	relay, enc, dec, e := makeInit(r, nil)
-	if e != nil {
-		return e
+	// A failed relay header may be retried safely before any client packet is
+	// forwarded. Each retry generates new obfuscation keys. Never replay data.
+	var w wire
+	var kind string
+	var enc, dec cipher.Stream
+	var relay []byte
+	var done func() bool
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, 45*time.Second)
+	defer cancelHandshake()
+	for attempt := 0; attempt < 2; attempt++ {
+		relay, enc, dec, e = makeInit(r, nil)
+		if e != nil {
+			return e
+		}
+		w, kind, e = p.connect(handshakeCtx, r)
+		if e != nil {
+			return e
+		}
+		current := w
+		done = context.AfterFunc(ctx, func() { current.close(); c.Close() })
+		e = w.send(relay)
+		if e == nil {
+			break
+		}
+		if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
+			t.finish(true)
+		}
+		done()
+		w.close()
+		if handshakeCtx.Err() != nil {
+			return e
+		}
 	}
-	w, kind, e := p.connect(ctx, r)
+	cancelHandshake()
 	if e != nil {
 		return e
 	}
 	defer w.close()
-	done := context.AfterFunc(ctx, func() { w.close(); c.Close() })
 	defer done()
-	if e = w.send(relay); e != nil {
-		if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
-			t.finish(true)
-		}
-		return e
-	}
 	if kind == "wss" {
 		p.wss.Add(1)
 	} else {
@@ -275,13 +315,17 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	first := <-results
 	e = first.err
 	if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
-		t.finish(first.upstream && (!delivered.Load() || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))))
+		t.finish(first.upstream && t.requested() && (!delivered.Load() || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))))
 	}
 	c.Close()
 	w.close()
 	<-results
 	// Do not replay an MTProto session: the Telegram client reconnects with fresh keys.
-	if ctx.Err() == nil && kind == "wss" && delivered.Load() && websocket.IsCloseError(e, websocket.CloseAbnormalClosure) {
+	if ctx.Err() == nil && !first.upstream {
+		p.clientClosed.Add(1)
+		return nil
+	}
+	if ctx.Err() == nil && first.upstream && delivered.Load() && (websocket.IsCloseError(e, websocket.CloseAbnormalClosure) || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))) {
 		p.interrupted.Add(1)
 		p.errMu.Lock()
 		p.lastInterrupt = fmt.Sprintf("DC%d: %v", r.dc, e)

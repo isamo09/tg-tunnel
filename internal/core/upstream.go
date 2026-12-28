@@ -36,39 +36,86 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 	if r.test {
 		path += "_test"
 	}
-	var last error
-	for _, s := range p.selectRoute.ordered(r, p.strategies(r), time.Now()) {
-		if ctx.Err() != nil {
-			break
-		}
-		attempt, done := context.WithTimeout(ctx, 5*time.Second)
-		started := time.Now()
-		var w wire
-		var e error
-		kind := "wss"
-		if s.tcp {
-			kind = "tcp"
-			d := net.Dialer{}
-			var c net.Conn
-			c, e = d.DialContext(attempt, "tcp", net.JoinHostPort(s.ip, "443"))
-			if e == nil {
-				w = &tcpWire{c}
-			}
-		} else {
-			w, e = dialWSStrategy(attempt, "wss://"+s.domain+path, s, nil)
-		}
-		done()
-		if e == nil {
-			p.selectRoute.chosen(s)
-			return &trackedWire{wire: w, a: &p.selectRoute, r: r, s: s, since: started}, kind, nil
-		}
-		if ctx.Err() == nil {
-			p.selectRoute.observe(r, s, time.Now(), 0, 0, true)
-		}
-		last = e
+	choices := p.selectRoute.ordered(r, p.strategies(r), time.Now())
+	type outcome struct {
+		w       wire
+		kind    string
+		s       strategy
+		started time.Time
+		err     error
 	}
-	if last == nil {
-		last = ctx.Err()
+	results := make(chan outcome, len(choices))
+	next, active := 0, 0
+	launch := func() {
+		s := choices[next]
+		next++
+		active++
+		go func() {
+			attempt, done := context.WithTimeout(ctx, 5*time.Second)
+			defer done()
+			started := time.Now()
+			var w wire
+			var e error
+			kind := "wss"
+			if s.tcp {
+				kind = "tcp"
+				var c net.Conn
+				c, e = (&net.Dialer{}).DialContext(attempt, "tcp", net.JoinHostPort(s.ip, "443"))
+				if e == nil {
+					w = &tcpWire{c}
+				}
+			} else {
+				var ws *wsWire
+				ws, e = dialWSStrategy(attempt, "wss://"+s.domain+path, s, nil)
+				if e == nil {
+					w = ws
+				}
+			}
+			results <- outcome{w, kind, s, started, e}
+		}()
+	}
+	cleanup := func(n int) {
+		cancel()
+		go func() {
+			for i := 0; i < n; i++ {
+				res := <-results
+				if res.w != nil {
+					res.w.close()
+				}
+			}
+		}()
+	}
+	if len(choices) == 0 {
+		return nil, "", fmt.Errorf("no upstream routes")
+	}
+	launch()
+	timer := time.NewTicker(1200 * time.Millisecond)
+	defer timer.Stop()
+	var last error
+	for active > 0 {
+		select {
+		case <-ctx.Done():
+			cleanup(active)
+			return nil, "", fmt.Errorf("DC%d upstream unavailable: %w", r.dc, ctx.Err())
+		case <-timer.C:
+			if active < 2 && next < len(choices) {
+				launch()
+			}
+		case res := <-results:
+			active--
+			if res.err == nil && res.w != nil {
+				cleanup(active)
+				p.selectRoute.chosen(r, res.s)
+				return &trackedWire{wire: res.w, a: &p.selectRoute, r: r, s: res.s, since: res.started}, res.kind, nil
+			}
+			last = res.err
+			if ctx.Err() == nil {
+				p.selectRoute.observe(r, res.s, time.Now(), 0, 0, true)
+			}
+			if next < len(choices) && active < 2 {
+				launch()
+			}
+		}
 	}
 	return nil, "", fmt.Errorf("DC%d upstream unavailable: %w", r.dc, last)
 }
@@ -120,22 +167,24 @@ func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x50
 		return nil, e
 	}
 	c.SetReadLimit(maxPacket + 64)
-	_ = c.SetReadDeadline(time.Now().Add(75 * time.Second))
-	c.SetPongHandler(func(string) error { return c.SetReadDeadline(time.Now().Add(75 * time.Second)) })
+	// Some Telegram endpoints do not respond to control pings. Only enforce a
+	// read timeout once a pong has actually been observed.
 	w := &wsWire{c: c, done: make(chan struct{})}
+	c.SetPongHandler(func(string) error { w.pongSeen = true; return c.SetReadDeadline(time.Now().Add(150 * time.Second)) })
 	go w.keepalive()
 	return w, nil
 }
 
 type wsWire struct {
-	c    *websocket.Conn
-	done chan struct{}
-	once sync.Once
+	c        *websocket.Conn
+	done     chan struct{}
+	once     sync.Once
+	pongSeen bool
 }
 
 // Control frames can be written concurrently with the data writer in Gorilla.
 func (w *wsWire) keepalive() {
-	ticker := time.NewTicker(25 * time.Second)
+	ticker := time.NewTicker(45 * time.Second)
 	defer ticker.Stop()
 	for {
 		select {
@@ -162,7 +211,9 @@ func (w *wsWire) recv() ([]byte, error) {
 		}
 		return nil, e
 	}
-	_ = w.c.SetReadDeadline(time.Now().Add(75 * time.Second))
+	if w.pongSeen {
+		_ = w.c.SetReadDeadline(time.Now().Add(150 * time.Second))
+	}
 	if t != websocket.BinaryMessage {
 		return nil, fmt.Errorf("unexpected WS type %d", t)
 	}

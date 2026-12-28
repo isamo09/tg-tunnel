@@ -40,6 +40,7 @@ const (
 )
 
 type point struct{ X, Y int32 }
+type rect struct{ Left, Top, Right, Bottom int32 }
 type msg struct {
 	HWND           uintptr
 	Message        uint32
@@ -77,6 +78,7 @@ type window struct {
 	tray             notify
 	trayReady, ready bool
 	taskbar          uint32
+	maximized        bool
 }
 
 var win *window
@@ -163,7 +165,7 @@ func (w *window) command(id uintptr) {
 	case idUpdate:
 		w.show()
 		if w.ready {
-			w.view.Eval("document.getElementById('check-update').click()")
+			w.view.Eval("window.openTGSettings('updates');document.getElementById('check-update').click()")
 		}
 	case idStable, idPreview, idAuto:
 		s := w.a.State()
@@ -173,7 +175,11 @@ func (w *window) command(id uintptr) {
 		} else if id == idPreview {
 			ch = "prerelease"
 		} else {
-			if !auto && box(w.hwnd, "Обновления", "Автоматически устанавливать новые версии и перезапускать TG Tunnel?", 0x24) != 6 {
+			if !auto {
+				w.show()
+				if w.ready {
+					w.view.Eval("window.openTGSettings('updates')")
+				}
 				return
 			}
 			auto = !auto
@@ -204,12 +210,24 @@ func proc(h uintptr, m uint32, w, l uintptr) uintptr {
 			}
 			return 0
 		case 5:
+			if w == 2 {
+				a.maximized = true
+			} else if w == 0 {
+				a.maximized = false
+			}
 			if w == 1 && a.trayReady {
 				a.hide()
 			} else if a.view != nil && a.ready {
 				a.view.Resize()
 			}
 			return 0
+		case 0x232:
+			if a.ready && !a.maximized {
+				var r rect
+				if call(user, "GetWindowRect", h, ptr(&r)) != 0 {
+					_ = a.a.SaveWindowSize(int(r.Right-r.Left), int(r.Bottom-r.Top))
+				}
+			}
 		case 3, 0x216:
 			if a.view != nil && a.ready {
 				_ = a.view.NotifyParentWindowPositionChanged()
@@ -271,7 +289,16 @@ func main() {
 		return
 	}
 	title := str("TG Tunnel — " + version.Current)
-	w.hwnd = call(user, "CreateWindowExW", 0, ptr(class), ptr(title), 0x02CF0000, 0x80000000, 0x80000000, 540, 760, 0, 0, inst, 0)
+	width, height := a.WindowSize()
+	// Keep the remembered dimensions on the current screen.
+	sw, sh := int(call(user, "GetSystemMetrics", 0)), int(call(user, "GetSystemMetrics", 1))
+	if sw > 0 && width > sw {
+		width = sw
+	}
+	if sh > 0 && height > sh {
+		height = sh
+	}
+	w.hwnd = call(user, "CreateWindowExW", 0, ptr(class), ptr(title), 0x02CF0000, 0x80000000, 0x80000000, uintptr(width), uintptr(height), 0, 0, inst, 0)
 	runtime.KeepAlive(class)
 	runtime.KeepAlive(title)
 	if w.hwnd == 0 {

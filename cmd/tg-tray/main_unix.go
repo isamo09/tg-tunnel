@@ -26,7 +26,8 @@ func main() {
 	}
 	defer a.Close()
 	w.SetTitle("TG Tunnel")
-	w.SetSize(540, 760, webview.HintNone)
+	width, height := a.WindowSize()
+	w.SetSize(width, height, webview.HintNone)
 	w.SetSize(350, 480, webview.HintMin)
 	w.Navigate(a.Panel.URL)
 	a.StartChecks()

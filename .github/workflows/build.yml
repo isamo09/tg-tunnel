@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.6.0-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.6.1-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -41,6 +41,15 @@ jobs:
       - run: go vet ./...
       - if: runner.os == 'Linux'
         run: go test -race -count=1 ./...
+      - if: runner.os == 'Linux'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Browser panel smoke test
+        if: runner.os == 'Linux'
+        run: |
+          go build -o /tmp/tg-panel-test ./cmd/tg-tunnel
+          CHROME_BIN="$(command -v google-chrome || command -v chromium)" node scripts/test-panel.mjs /tmp/tg-panel-test
 
   desktop:
     needs: test
@@ -184,7 +193,7 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
             /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
             file "$app/MacOS/tg-tunnel"
-            lipo -verify_arch "$(if [[ $arch == amd64 ]]; then echo x86_64; else echo arm64; fi)" "$app/MacOS/tg-tunnel"
+            lipo "$app/MacOS/tg-tunnel" -verify_arch "$(if [[ $arch == amd64 ]]; then echo x86_64; else echo arm64; fi)"
             codesign --force --sign - "package/TG Tunnel.app"
             codesign --verify --deep --strict "package/TG Tunnel.app"
             cp LICENSE README.md package/
@@ -308,6 +317,15 @@ jobs:
             newpkg=$("$aapt" dump badging "$apk" | sed -n '1p' | sed -E "s/.*name='([^']+)'.*/\1/")
             oldcode=$("$aapt" dump badging "$old" | sed -n '1p' | sed -E "s/.*versionCode='([0-9]+)'.*/\1/")
             newcode=$("$aapt" dump badging "$apk" | sed -n '1p' | sed -E "s/.*versionCode='([0-9]+)'.*/\1/")
+            signer_match=no; package_match=no
+            [[ "$oldcert" == "$newcert" ]] && signer_match=yes
+            [[ "$oldpkg" == "$newpkg" ]] && package_match=yes
+            echo "Comparison $prior: signer_match=$signer_match package_match=$package_match previous_versionCode=$oldcode new_versionCode=$newcode" >> android/APK-VERIFICATION.txt
+            if [[ "$signer_match" == yes && "$package_match" == yes && "$oldcode" -gt "$newcode" ]]; then
+              echo "Rollback to $prior: versionCode allows replacement (not installed on device)" >> android/APK-VERIFICATION.txt
+            else
+              echo "Rollback to $prior: not eligible for normal Android replacement (signature/package/versionCode)" >> android/APK-VERIFICATION.txt
+            fi
             if [[ "$oldcert" == "$newcert" && "$oldpkg" == "$newpkg" && "$newcode" -gt "$oldcode" ]]; then
               echo "Upgrade from $prior: matching signer, package and increasing versionCode (device installation not tested)" >> android/APK-VERIFICATION.txt
             else

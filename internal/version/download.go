@@ -59,7 +59,16 @@ func checksum(r io.Reader, name string) (string, error) {
 // Download verifies the release SHA256SUMS.txt before returning a private staged file.
 // This protects against corruption, not compromise of the publishing repository.
 func Download(ctx context.Context, r Result, dir string) (string, error) {
-	if !r.Available || r.Asset == "" || filepath.Base(r.Asset) != r.Asset {
+	if !r.Available {
+		return "", fmt.Errorf("no applicable newer asset")
+	}
+	return DownloadCandidate(ctx, r, dir)
+}
+
+// DownloadCandidate is for an explicitly selected Android APK; the native
+// package manager preflight must validate signer and versionCode before install.
+func DownloadCandidate(ctx context.Context, r Result, dir string) (string, error) {
+	if r.Asset == "" || filepath.Base(r.Asset) != r.Asset {
 		return "", fmt.Errorf("no applicable newer asset")
 	}
 	if _, ok := parse(r.Latest); !ok {

@@ -68,6 +68,12 @@ func TestPanel(t *testing.T) {
 		t.Fatal("fallback not enabled")
 	}
 	call("POST", "api/strategy?action=reset", "", true, 200)
+	call("POST", "api/strategy?action=select&mode=IPv4", "", false, 403)
+	call("POST", "api/strategy?action=select&mode=IPv4", "", true, 200)
+	if p.Status().RouteMode != "IPv4" {
+		t.Fatal("route mode not selected")
+	}
+	call("POST", "api/strategy?action=select&mode=bad", "", true, 400)
 	call("POST", "api/stop", "", true, 200)
 	if p.Status().Running {
 		t.Fatal("still running")

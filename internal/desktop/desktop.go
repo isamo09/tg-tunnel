@@ -44,7 +44,7 @@ func New(hide, exit func()) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{Proxy: p, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
-	ui, e := panel.NewDesktop(p, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Install: a.Install, Open: Open, Hide: hide, Exit: exit})
+	ui, e := panel.NewDesktop(p, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, Hide: hide, Exit: exit})
 	if e != nil {
 		cancel()
 		p.Stop()
@@ -57,7 +57,48 @@ func (a *App) Close() { a.cancel(); a.Panel.Close(); a.Proxy.Stop() }
 func (a *App) State() panel.DesktopState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return panel.DesktopState{Channel: a.cfg.Channel, Auto: a.cfg.Auto, CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+	return panel.DesktopState{Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+}
+func (a *App) SetDebug(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg.Debug == enabled {
+		return nil
+	}
+	c := a.cfg
+	c.Debug = enabled
+	if e := settings.Save("desktop", c); e != nil {
+		return e
+	}
+	a.cfg = c
+	return nil
+}
+func (a *App) WindowSize() (int, int) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w, h := a.cfg.Width, a.cfg.Height
+	if w < 350 || w > 3840 || h < 400 || h > 2400 {
+		return 540, 760
+	}
+	return w, h
+}
+func (a *App) SaveWindowSize(w, h int) error {
+	if w < 350 || w > 3840 || h < 400 || h > 2400 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cfg.Width == w && a.cfg.Height == h {
+		return nil
+	}
+	c := a.cfg
+	c.Width = w
+	c.Height = h
+	if e := settings.Save("desktop", c); e != nil {
+		return e
+	}
+	a.cfg = c
+	return nil
 }
 func (a *App) Preferences(channel string, auto bool) error {
 	channel, e := version.NormalizeChannel(channel)
