@@ -1,0 +1,76 @@
+# Отчёт о проверках MVP
+
+Среда: Linux amd64, Go 1.24.11, дата 28.12.2026 (по часовому поясу пользователя).
+Сетевые тесты используют локальные mock endpoints, не настоящие DC.
+
+| Проверка | Результат |
+|---|---|
+| go test -race -count=1 ./... | PASS: core, panel, mobile |
+| go test -count=10 ./internal/core | PASS |
+| go vet ./... | PASS |
+| go mod verify | PASS |
+| node --check internal/panel/web/app.js | PASS |
+| bash -n scripts/build.sh | PASS |
+| scripts/build.sh, CGO_ENABLED=0 | PASS: linux/amd64, linux/arm64, windows/amd64, windows/arm64, darwin/amd64, darwin/arm64 |
+| Запуск собранного linux/amd64 CLI | PASS: локальный HTTP, страницы/JS/CSS, JSON API start/stop, ссылка tg://proxy, корректное SIGINT завершение |
+| gobind -lang=java для mobile, версия v0.0.0-20261210021432-8278c22f72ca | PASS: сгенерированы Java/C/Go binding sources; Java API соответствует Android-примеру |
+| Визуальный тест Chromium | НЕ выполнен: Chromium отсутствовал, скачивание headless shell отклонено (HTTP 403). Статические файлы и HTTP API проверены. |
+| AAR, Android Gradle APK, установка на телефон | НЕ выполнены: Android SDK/NDK отсутствуют |
+| Реальное подключение официального Telegram | НЕ выполнено |
+| Запуск Windows/macOS/ARM-артефактов | НЕ выполнен (только кросс-компиляция) |
+| Реальная доступность Telegram DC, обход ограничений, медиа, скорость | НЕ проверялись |
+
+## Что проверяет тестовый набор
+
+- TestKnownInit: фиксированный входной вектор, независимо подготовленный
+  OpenSSL AES-256-CTR и Python SHA-256.
+- TestHandshake: DC/media/test, 3 transport tags, rejection неверного секрета,
+  позиция CTR после 64-байтного заголовка.
+- TestPacketBoundaries: границы двух пакетов, короткий/длинный abridged,
+  quick-ack bit, отказ oversized.
+- TestWSSBridge: сквозной клиент TCP → ядро → локальный WSS-сервер с доверенным
+  тестовым TLS-сертификатом; раздельные binary messages и двусторонняя полезная
+  нагрузка в разных CTR-ключах, фрагментированный клиентский ввод.
+- TestTLSVerification: локальному WSS-серверу с недоверенным сертификатом отказано.
+- TestTCPBridge: передача через локальный TCP-мок (путь преобразования TCP);
+  автоматический выбор реального удалённого TCP fallback не проверялся.
+- TestStopRestart: закрытие/повторный запуск локального слушателя.
+- TestPanel: выдача HTML, HTTP start/stop/status, запрет GET на изменяющем
+  endpoint, постороннего Origin и POST без обязательного заголовка.
+- TestLifecycle: Start/Stop Go mobile API на Linux.
+
+Тесты демонстрируют корректность ограниченных сценариев, но не полноценную
+MTProto/Telegram совместимость; отсутствует production-аудит и сетевой
+бенчмарк. Не обещается работоспособность на конкретной сети или устройстве.
+
+## Сгенерированный Java API
+
+    package mobile;
+    public static native String panelAddress();
+    public static native String start(long port, long webPort, String secret, boolean tcpFallback) throws Exception;
+    public static native String status();
+    public static native void stop();
+
+AAR не собран. Сценарий сборки в android/README.md требует SDK/NDK.
+
+## Повторить
+
+    go mod download
+    go test -race -count=1 ./...
+    go vet ./...
+    bash scripts/build.sh
+
+## Дополнительные проверки версии 0.2 (автоматические порты)
+
+- PASS: `go test -race -count=1 ./...` — core, loopback, panel, mobile.
+- PASS: `go vet ./...`.
+- PASS: два прокси с одинаковым предпочтительным портом: второй получает
+  свободный, первый продолжает работать; Stop/Start второго сохраняет порт.
+- PASS: два HTTP-сервера с одинаковым предпочтительным портом, оба доступны.
+- PASS: сквозной smoke-test двух отдельных CLI-процессов с занятыми обоими
+  предпочтительными портами; оба запустились, получили разные порты, API работает.
+- PASS: повторная сборка всех 6 desktop-таргетов.
+- PASS: actionlint v1.7.7 — проверка синтаксиса GitHub Actions.
+- НЕ ПРОВЕРЕНО: WSAEACCES непосредственно на Windows (исправление использует
+  общий fallback на любой сбой bind); GitHub Actions ещё не запускались;
+  Android/iOS артефакты и настоящий Telegram не проверены.

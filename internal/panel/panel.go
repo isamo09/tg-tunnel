@@ -1,0 +1,104 @@
+package panel
+
+import (
+	"crypto/rand"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/loopback"
+)
+
+//go:embed web/*
+var assets embed.FS
+
+type Panel struct {
+	server *http.Server
+	URL    string
+}
+
+func New(p *core.Proxy, port int) (*Panel, error) {
+	if port < 0 || port > 65535 {
+		return nil, fmt.Errorf("invalid panel port")
+	}
+	var b [24]byte
+	if _, e := rand.Read(b[:]); e != nil {
+		return nil, e
+	}
+	prefix := "/" + hex.EncodeToString(b[:]) + "/"
+	ln, e := loopback.Listen(port)
+	if e != nil {
+		return nil, e
+	}
+	host := ln.Addr().String()
+	origin := "http://" + host
+	sub, _ := fs.Sub(assets, "web")
+	files := http.FileServer(http.FS(sub))
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		if r.Host != host || !strings.HasPrefix(r.URL.Path, prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" && o != origin {
+			http.Error(w, "Forbidden", 403)
+			return
+		}
+		if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+			http.Error(w, "Forbidden", 403)
+			return
+		}
+		path := strings.TrimPrefix(r.URL.Path, prefix)
+		if path == "api/status" || path == "api/start" || path == "api/stop" {
+			if path == "api/status" {
+				if r.Method != "GET" {
+					w.WriteHeader(405)
+					return
+				}
+			} else {
+				if r.Method != "POST" {
+					w.WriteHeader(405)
+					return
+				}
+				if r.Header.Get("X-Tunnel-Control") != "1" {
+					http.Error(w, "Forbidden", 403)
+					return
+				}
+				if path == "api/start" {
+					if e := p.Start(); e != nil {
+						http.Error(w, e.Error(), 409)
+						return
+					}
+				} else {
+					p.Stop()
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(p.Status())
+			return
+		}
+		if r.Method != "GET" && r.Method != "HEAD" {
+			w.WriteHeader(405)
+			return
+		}
+		if path != "" && path != "style.css" && path != "app.js" {
+			http.NotFound(w, r)
+			return
+		}
+		http.StripPrefix(strings.TrimSuffix(prefix, "/"), files).ServeHTTP(w, r)
+	})
+	s := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 40 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	go s.Serve(ln)
+	return &Panel{server: s, URL: origin + prefix}, nil
+}
+func (p *Panel) Close() error { return p.server.Close() }

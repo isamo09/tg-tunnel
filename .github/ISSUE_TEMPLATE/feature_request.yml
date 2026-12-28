@@ -1,0 +1,10 @@
+name: Предложение / Feature request
+description: Предложить улучшение TG Tunnel
+title: "[Feature] "
+body:
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Что нужно добавить и зачем?
+    validations:
+      required: true

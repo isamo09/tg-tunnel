@@ -1,0 +1,268 @@
+package core
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"github.com/isamo09/tg-tunnel/internal/loopback"
+	"fmt"
+	"io"
+	"net"
+	"net/url"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// All listeners bind to IPv4 loopback only.
+type Config struct {
+	Port        int
+	Secret      string         // 32 hex characters, no dd prefix
+	DCIPs       map[int]string // optional WSS IP override
+	TCPFallback bool           // opt-in, direct Telegram TCP only
+}
+type Stats struct {
+	Running   bool   `json:"running"`
+	Port      int    `json:"port"`
+	Link      string `json:"link"`
+	Active    int64  `json:"active"`
+	Total     int64  `json:"total"`
+	WSS       int64  `json:"wss"`
+	TCP       int64  `json:"tcp"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
+	Errors    int64  `json:"errors"`
+	LastError string `json:"lastError"`
+	Fallback  bool   `json:"fallback"`
+}
+type wire interface {
+	send([]byte) error
+	recv() ([]byte, error)
+	close()
+}
+type connector func(context.Context, route) (wire, string, error)
+
+type Proxy struct {
+	lifecycle                               sync.Mutex
+	cfg                                     Config
+	secret                                  []byte
+	mu                                      sync.Mutex
+	run                                     *run
+	connect                                 connector
+	total, active, wss, tcp, up, down, fail atomic.Int64
+	errMu                                   sync.Mutex
+	lastError                               string
+}
+type run struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	ln      net.Listener
+	clients map[net.Conn]struct{}
+	wg      sync.WaitGroup
+}
+
+func New(cfg Config) (*Proxy, error) {
+	if cfg.Port < 0 || cfg.Port > 65535 {
+		return nil, errors.New("invalid proxy port")
+	}
+	s := make([]byte, 16)
+	if cfg.Secret == "" {
+		if _, e := rand.Read(s); e != nil {
+			return nil, e
+		}
+	} else {
+		v, e := hex.DecodeString(cfg.Secret)
+		if e != nil || len(v) != 16 {
+			return nil, errors.New("secret must have 32 hex characters")
+		}
+		copy(s, v)
+	}
+	ips := map[int]string{}
+	for dc, ip := range cfg.DCIPs {
+		if dc < 1 || dc > 5 || net.ParseIP(ip) == nil {
+			return nil, fmt.Errorf("invalid DC IP override %d", dc)
+		}
+		ips[dc] = ip
+	}
+	cfg.DCIPs = ips
+	p := &Proxy{cfg: cfg, secret: s}
+	p.connect = p.dial
+	return p, nil
+}
+func (p *Proxy) Start() error {
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.run != nil {
+		return nil
+	}
+	ln, e := loopback.Listen(p.cfg.Port)
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &run{ctx: ctx, cancel: cancel, ln: ln, clients: map[net.Conn]struct{}{}}
+	p.run = r
+	// Keep the selected port on later start/stop cycles if available.
+	p.cfg.Port = ln.Addr().(*net.TCPAddr).Port
+	r.wg.Add(1)
+	go p.accept(r)
+	return nil
+}
+func (p *Proxy) Stop() { p.stopRun(nil) }
+func (p *Proxy) stopRun(expected *run) {
+	p.lifecycle.Lock()
+	defer p.lifecycle.Unlock()
+	p.mu.Lock()
+	r := p.run
+	if r == nil || (expected != nil && r != expected) {
+		p.mu.Unlock()
+		return
+	}
+	p.run = nil
+	r.cancel()
+	r.ln.Close()
+	for c := range r.clients {
+		c.Close()
+	}
+	p.mu.Unlock()
+	r.wg.Wait()
+}
+func (p *Proxy) Status() Stats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.errMu.Lock()
+	last := p.lastError
+	p.errMu.Unlock()
+	s := Stats{Running: p.run != nil, Port: p.cfg.Port, Active: p.active.Load(), Total: p.total.Load(), WSS: p.wss.Load(), TCP: p.tcp.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.fail.Load(), LastError: last, Fallback: p.cfg.TCPFallback}
+	if p.run != nil {
+		s.Port = p.run.ln.Addr().(*net.TCPAddr).Port
+		q := url.Values{"server": {"127.0.0.1"}, "port": {strconv.Itoa(s.Port)}, "secret": {"dd" + hex.EncodeToString(p.secret)}}
+		s.Link = "tg://proxy?" + q.Encode()
+	}
+	return s
+}
+func (p *Proxy) record(e error) {
+	p.fail.Add(1)
+	p.errMu.Lock()
+	p.lastError = e.Error()
+	p.errMu.Unlock()
+}
+func (p *Proxy) accept(r *run) {
+	defer r.wg.Done()
+	for {
+		c, e := r.ln.Accept()
+		if e != nil {
+			if r.ctx.Err() == nil {
+				p.record(e)
+				go p.stopRun(r)
+			}
+			return
+		}
+		p.mu.Lock()
+		if p.run != r || len(r.clients) >= 64 {
+			p.mu.Unlock()
+			c.Close()
+			continue
+		}
+		r.clients[c] = struct{}{}
+		r.wg.Add(1)
+		p.total.Add(1)
+		p.active.Add(1)
+		p.mu.Unlock()
+		go func() {
+			defer r.wg.Done()
+			defer c.Close()
+			defer func() { p.mu.Lock(); delete(r.clients, c); p.mu.Unlock(); p.active.Add(-1) }()
+			if e := p.handle(r.ctx, c); e != nil && r.ctx.Err() == nil && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
+				p.record(e)
+			}
+		}()
+	}
+}
+func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	init := make([]byte, 64)
+	if _, e := io.ReadFull(c, init); e != nil {
+		return e
+	}
+	r, in, out, e := acceptInit(init, p.secret)
+	if e != nil {
+		return e
+	}
+	c.SetReadDeadline(time.Time{})
+	relay, enc, dec, e := makeInit(r, nil)
+	if e != nil {
+		return e
+	}
+	w, kind, e := p.connect(ctx, r)
+	if e != nil {
+		return e
+	}
+	defer w.close()
+	done := context.AfterFunc(ctx, func() { w.close(); c.Close() })
+	defer done()
+	if e = w.send(relay); e != nil {
+		return e
+	}
+	if kind == "wss" {
+		p.wss.Add(1)
+	} else {
+		p.tcp.Add(1)
+	}
+	results := make(chan error, 2)
+	go func() {
+		reader := streamReader{c, in}
+		for {
+			packet, e := readPacket(reader, r.tag)
+			if e != nil {
+				results <- e
+				return
+			}
+			enc.XORKeyStream(packet, packet)
+			if e = w.send(packet); e != nil {
+				results <- e
+				return
+			}
+			p.up.Add(int64(len(packet)))
+		}
+	}()
+	go func() {
+		for {
+			b, e := w.recv()
+			if e != nil {
+				results <- e
+				return
+			}
+			dec.XORKeyStream(b, b)
+			out.XORKeyStream(b, b)
+			c.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			if e = writeAll(c, b); e != nil {
+				results <- e
+				return
+			}
+			p.down.Add(int64(len(b)))
+		}
+	}()
+	e = <-results
+	c.Close()
+	w.close()
+	<-results
+	return e
+}
+func writeAll(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, e := w.Write(b)
+		if e != nil {
+			return e
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}

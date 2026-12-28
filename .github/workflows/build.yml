@@ -1,0 +1,172 @@
+name: Build TG Tunnel
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
+      - run: go vet ./...
+      - if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+
+  desktop:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [linux, windows, darwin]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Cross-compile and package
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="tg-tunnel-${GOOS}-${GOARCH}"
+          mkdir -p package
+          ext=""
+          if [[ "$GOOS" == windows ]]; then ext=".exe"; fi
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o "package/tg-tunnel${ext}" ./cmd/tg-tunnel
+          cp LICENSE README.md TEST-REPORT.md package/
+          cp -r licenses package/
+          (cd package && zip -qr "../${name}.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-${{ matrix.os }}-${{ matrix.arch }}
+          path: tg-tunnel-*.zip
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - name: Build AAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@$version
+          go install golang.org/x/mobile/cmd/gobind@$version
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind@$version
+          gomobile init
+          gomobile bind -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
+      - name: Build debug APK
+        working-directory: android
+        run: gradle --no-daemon :app:assembleDebug
+      - name: Package Android artifacts
+        run: |
+          mkdir -p package
+          cp android/app/libs/mobile.aar package/tg-tunnel-mobile.aar
+          cp android/app/build/outputs/apk/debug/app-debug.apk package/tg-tunnel-debug.apk
+          cp LICENSE README.md package/
+          cp android/README.md package/ANDROID-README.md
+          cp -r licenses package/
+          (cd package && zip -qr ../tg-tunnel-android.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-android
+          path: tg-tunnel-android.zip
+          if-no-files-found: error
+
+  ios-library:
+    # Library only: an iOS application and background lifecycle are not implemented.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Build XCFramework
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@$version
+          go install golang.org/x/mobile/cmd/gobind@$version
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind@$version
+          gomobile init
+          mkdir -p package
+          gomobile bind -target=ios,iossimulator -o package/TGTunnel.xcframework ./mobile
+          cp LICENSE README.md package/
+          cp -r licenses package/
+          (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-ios-library
+          path: tg-tunnel-ios-library.zip
+          if-no-files-found: error
+
+  release:
+    if: always() && needs.desktop.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+    needs: [desktop, android, ios-library]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          IOS_RESULT: ${{ needs.ios-library.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="v0.2.0-build.$GITHUB_RUN_NUMBER"
+          fi
+          printf 'Experimental build. Real Telegram connectivity has not been verified.\n\n- Desktop: success\n- Android: %s\n- iOS library: %s\n\n' "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" release/*.zip --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create "$tag" release/*.zip --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md --prerelease
+          fi

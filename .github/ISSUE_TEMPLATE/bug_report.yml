@@ -1,0 +1,38 @@
+name: Ошибка / Bug report
+description: Сообщить о проблеме запуска, подключения или сборки
+title: "[Bug] "
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Версия TG Tunnel
+      placeholder: "0.2 / build number"
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Платформа
+      options:
+        - Windows x64
+        - Windows ARM64
+        - Linux
+        - macOS
+        - Android
+        - iOS library
+        - Другая
+    validations:
+      required: true
+  - type: textarea
+    id: symptoms
+    attributes:
+      label: Что произошло?
+      description: Укажите версию ОС, последовательность действий и ожидаемый результат.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Журнал ошибок
+      description: Удалите secret, полный URL локальной панели и личные данные перед публикацией.
+      render: text
