@@ -49,7 +49,7 @@ jobs:
           set -euo pipefail
           curl --fail --location --retry 3 https://www.wintun.net/builds/wintun-0.14.1.zip -o wintun.zip
           echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  wintun.zip' | sha256sum -c -
-          unzip -q wintun.zip
+          powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath wintun.zip -DestinationPath . -Force"
           cp wintun/bin/amd64/wintun.dll internal/systemvpn/wintun.dll
           cp wintun/LICENSE.txt internal/systemvpn/wintun-license.txt
           go test -tags wintunembed -run TestEmbeddedWintunLoad -v ./internal/systemvpn
