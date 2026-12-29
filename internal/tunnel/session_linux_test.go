@@ -147,6 +147,8 @@ func TestPacketRoundTripAndStop(t *testing.T) {
 	}
 	name := cert.DNSNames[0]
 	rules := general.Defaults()
+	// Explicit record mode exercises the transformation; auto starts direct.
+	rules.Technique = "records"
 	rules.Custom = append(rules.Custom, name)
 	if e = p.SetRules(rules); e != nil {
 		t.Fatal(e)
