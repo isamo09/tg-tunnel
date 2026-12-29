@@ -16,7 +16,7 @@ import (
 )
 
 // Set by -ldflags at release build time.
-var Current = "v0.6.3-dev"
+var Current = "v0.6.4-dev"
 
 // Flavor is desktop for the Windows tray app, server otherwise.
 var Flavor = "server"
@@ -166,7 +166,7 @@ func check(ctx context.Context, client *http.Client, url, current, goos, arch, c
 	var best revision
 	found := false
 	for _, r := range releases {
-		if r.Draft || r.Prerelease != (channel == "prerelease") {
+		if r.Draft || (channel == "stable" && r.Prerelease) {
 			continue
 		}
 		v, ok := parse(r.Tag)
@@ -207,7 +207,7 @@ var cache = struct {
 
 func Check(ctx context.Context) (Result, error) { return CheckChannel(ctx, DefaultChannel()) }
 
-// CheckChannel keeps the release and prerelease streams strictly separate.
+// CheckChannel selects stable releases only, or all releases including prereleases.
 func CheckChannel(ctx context.Context, channel string) (Result, error) {
 	channel, e := NormalizeChannel(channel)
 	if e != nil {

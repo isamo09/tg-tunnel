@@ -25,3 +25,29 @@ func TestChannels(t *testing.T) {
 		t.Fatalf("%+v %v", got, e)
 	}
 }
+
+// A preview user should graduate to a stable version of the same or newer core,
+// but must never downgrade just because a stable release is published later.
+func TestPreviewIncludesStable(t *testing.T) {
+	for _, tt := range []struct {
+		name, releases, current, channel, latest string
+		available                                bool
+	}{
+		{"stable supersedes same-version preview", `[{"tag_name":"v0.6.3-build.99","prerelease":true},{"tag_name":"v0.6.3","assets":[{"name":"tg-tunnel-debug.apk"}]}]`, "v0.6.3-build.99", "prerelease", "v0.6.3", true},
+		{"newer stable supersedes older preview", `[{"tag_name":"v0.6.4"},{"tag_name":"v0.6.3-build.100","prerelease":true}]`, "v0.6.3-build.100", "prerelease", "v0.6.4", true},
+		{"newer preview wins over older stable", `[{"tag_name":"v0.6.3"},{"tag_name":"v0.6.4-build.1","prerelease":true}]`, "v0.6.3", "prerelease", "v0.6.4-build.1", true},
+		{"stable ignores newer preview", `[{"tag_name":"v0.6.3"},{"tag_name":"v0.6.4-build.1","prerelease":true}]`, "v0.6.2", "stable", "v0.6.3", true},
+		{"no downgrade to older stable", `[{"tag_name":"v0.6.3"},{"tag_name":"v0.6.4-build.1","prerelease":true}]`, "v0.6.4-build.2", "prerelease", "v0.6.4-build.1", false},
+		{"draft excluded", `[{"tag_name":"v9.0.0","draft":true},{"tag_name":"v0.6.3"}]`, "v0.6.2", "prerelease", "v0.6.3", true},
+		{"no prereleases required", `[{"tag_name":"v0.6.3"}]`, "v0.6.2", "prerelease", "v0.6.3", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(tt.releases)) }))
+			defer s.Close()
+			got, e := check(context.Background(), s.Client(), s.URL, tt.current, "android", "arm64", tt.channel)
+			if e != nil || got.Latest != tt.latest || got.Available != tt.available || got.Channel != tt.channel {
+				t.Fatalf("got %+v (%v), want %s available=%t channel=%s", got, e, tt.latest, tt.available, tt.channel)
+			}
+		})
+	}
+}

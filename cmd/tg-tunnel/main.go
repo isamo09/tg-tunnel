@@ -34,7 +34,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "show version and exit")
 	checkUpdate := flag.Bool("check-update", false, "check GitHub releases and exit")
 	openBrowser := flag.Bool("open-browser", false, "open local panel in default browser")
-	channel := flag.String("update-channel", version.DefaultChannel(), "stable or prerelease")
+	channel := flag.String("update-channel", version.DefaultChannel(), "stable only; prerelease includes stable and preview releases")
 	update := flag.Bool("update", false, "download and install a verified newer binary, then exit")
 	auto := flag.Bool("auto-update", false, "automatically install newer versions and restart (opt-in)")
 	noPanel := flag.Bool("no-panel", false, "headless server; do not start HTTP panel")
