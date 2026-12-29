@@ -16,7 +16,7 @@ import (
 )
 
 // Set by -ldflags at release build time.
-var Current = "v0.6.2-dev"
+var Current = "v0.6.3-dev"
 
 // Flavor is desktop for the Windows tray app, server otherwise.
 var Flavor = "server"
