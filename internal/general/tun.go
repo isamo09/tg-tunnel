@@ -110,6 +110,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		idle := 60 * time.Second
 		if _, port, _ := net.SplitHostPort(address); port == "53" {
 			idle = 15 * time.Second
+		} else if port == "443" {
+			p.udp443.Add(1)
 		}
 		// Preserve datagram boundaries; expire idle flows in either direction.
 		done := make(chan struct{})
@@ -171,14 +173,19 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	// Non-TLS traffic needs no five-byte lookahead (short requests must flow).
 	first, e := b.Peek(1)
 	var h []byte
+	completeHello := false
 	if e == nil && first[0] == 22 {
+		// Slow or split TLS handshakes need more time; only TLS candidates wait.
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
 		h, e = b.Peek(5)
 	}
 	if e == nil && len(h) == 5 && h[1] == 3 {
 		n := int(binary.BigEndian.Uint16(h[3:5]))
 		if n >= 8 && n <= 16384 {
 			if hello, e := b.Peek(n + 5); e == nil {
+				completeHello = hello[5] == 1
 				if name := serverName(hello); name != "" {
+					p.tlsNames.Add(1)
 					host = name
 				}
 				selected = selected || rules.Matches(host)
@@ -188,6 +195,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	c.SetReadDeadline(time.Time{})
 	if selected {
 		p.selected.Add(1)
+		if !completeHello { p.selectedNoTLS.Add(1) }
 		if rules.Technique == "direct" {
 			p.routes.manual("direct")
 		}

@@ -16,7 +16,7 @@ func ps(script string) command {
 	return cmd("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script)
 }
 func defaultInterface(prefix string) (*net.Interface, error) {
-	out, e := ps("Get-NetRoute -DestinationPrefix '" + prefix + "' | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty InterfaceIndex").run()
+	out, e := ps("Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '" + prefix + "' } | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty InterfaceIndex").run()
 	if e != nil {
 		return nil, e
 	}
@@ -38,6 +38,15 @@ func underlying() (path, error) {
 	}
 	v6, _ := defaultInterface("::/0")
 	return path{v4, v6}, nil
+}
+// A missing prefix is the normal pre-install state. Filtering the complete
+// route table avoids Get-NetRoute's CIM not-found error for an absent prefix.
+func routeCount(prefix string) (int, error) {
+	out, e := ps("@(Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '" + prefix + "' }).Count").run()
+	if e != nil {
+		return 0, e
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
 }
 func configure(name string, v6 bool) ([]route, error) {
 	iface, e := net.InterfaceByName(name)
@@ -63,11 +72,11 @@ func configure(name string, v6 bool) ([]route, error) {
 			}
 			hop = "::"
 		}
-		out, e := ps("Get-NetRoute -DestinationPrefix '" + prefix + "' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty InterfaceIndex").run()
+		count, e := routeCount(prefix)
 		if e != nil {
-			return nil, e
+			return nil, fmt.Errorf("check route %s: %w", prefix, e)
 		}
-		if out != "" {
+		if count > 0 {
 			return nil, fmt.Errorf("existing route %s; stop other VPN first", prefix)
 		}
 		args := " -DestinationPrefix '" + prefix + "' -InterfaceIndex " + idx + " -NextHop '" + hop + "' -PolicyStore ActiveStore"

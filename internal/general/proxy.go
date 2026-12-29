@@ -35,6 +35,7 @@ var Presets = []Group{
 	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}},
 	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}},
 	{"Wikipedia", []string{"wikipedia.org", "wikimedia.org", "wikimediafoundation.org", "wikidata.org", "wikisource.org", "wiktionary.org", "wikiquote.org", "wikibooks.org", "wikinews.org", "wikiversity.org", "wikivoyage.org", "mediawiki.org"}},
+	{"Google Search", []string{"google.com", "google.ru", "gstatic.com"}},
 	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}},
 }
 
@@ -47,6 +48,7 @@ type Rules struct {
 func Defaults() Rules {
 	r := Rules{Technique: "auto", Custom: []string{}}
 	for _, g := range Presets {
+		if g.Name == "Google Search" { continue } // opt-in; ordinary traffic stays direct
 		r.Groups = append(r.Groups, g.Name)
 	}
 	return r
@@ -166,6 +168,9 @@ type Stats struct {
 	Direct    int64  `json:"direct"`
 	Selected  int64  `json:"selected"`
 	Modified  int64  `json:"modified"`
+	UDP443    int64  `json:"udp443"`
+	TLSNames  int64  `json:"tlsNames"`
+	SelectedNoTLS int64 `json:"selectedNoTLS"`
 	Up        int64  `json:"up"`
 	Down      int64  `json:"down"`
 	Errors    int64  `json:"errors"`
@@ -182,6 +187,7 @@ type Proxy struct {
 	run                                                         *running
 	dial, tunDial                                               dialFunc
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
+	udp443, tlsNames, selectedNoTLS                              atomic.Int64
 	lastError                                                   atomic.Pointer[string]
 	sem                                                         chan struct{}
 	tunTCP, tunUDP                                              chan struct{}
@@ -236,7 +242,7 @@ func (p *Proxy) Status() Stats {
 	if v := p.lastError.Load(); v != nil {
 		last = *v
 	}
-	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 func (p *Proxy) ResetRoutes() { p.routes.reset() }
 

@@ -115,3 +115,14 @@ func TestCombinedTLSRecords(t *testing.T) {
 		t.Fatalf("modified TLS data: %x", got)
 	}
 }
+
+
+func TestGoogleSearchOptIn(t *testing.T) {
+	if Defaults().Matches("www.google.com") || !Defaults().Matches("t.me") {
+		t.Fatal("Google Search must remain direct by default and t.me must be selected")
+	}
+	r, e := Normalize(Rules{Groups: []string{"Google Search"}, Technique: "auto"})
+	if e != nil || !r.Matches("www.google.com") || !r.Matches("google.ru") || r.Matches("notgoogle.com") {
+		t.Fatalf("Google Search rules: %+v %v", r, e)
+	}
+}

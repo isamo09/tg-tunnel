@@ -143,28 +143,53 @@ public final class TunnelService extends VpnService {
         Network active=cm.getActiveNetwork();
         NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
         if(caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return active;
-        return null;
+        // Some firmware reports the VPN as active even for the excluded service.
+        // Only use a unique validated physical network; never guess between them.
+        Network candidate=null;
+        for(Network network:cm.getAllNetworks()){
+            NetworkCapabilities other=cm.getNetworkCapabilities(network);
+            if(other==null||other.hasTransport(NetworkCapabilities.TRANSPORT_VPN)||!other.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)||!other.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))continue;
+            if(candidate!=null)return null;
+            candidate=network;
+        }
+        return candidate;
+    }
+    // An IPv6 address alone (e.g. link-local) is not an Internet route.
+    private static boolean hasIPv6Internet(LinkProperties properties){
+        if(properties==null)return false;
+        boolean address=false,route=false;
+        for(LinkAddress link:properties.getLinkAddresses()){
+            InetAddress ip=link.getAddress();
+            if(ip instanceof Inet6Address&&!ip.isLinkLocalAddress()&&!ip.isLoopbackAddress()&&!ip.isAnyLocalAddress()&&!ip.isMulticastAddress())address=true;
+        }
+        for(RouteInfo r:properties.getRoutes()){
+            if(r.getDestination().getPrefixLength()==0&&r.getDestination().getAddress() instanceof Inet6Address)route=true;
+        }
+        return address&&route;
     }
     private void openVPN() throws Exception {
         String stage="настройка адресов TUN";
         try {
+        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
+        LinkProperties properties=null;
+        // Inspect the physical link before configuring address families.
+        try{Network active=physicalNetwork(cm);properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
+        boolean ipv6=hasIPv6Internet(properties);
         Builder builder=new Builder().setSession("TG Tunnel · локальный VPN").setMtu(1500)
             .addAddress("10.231.0.2",30)
-            .addAddress("fd82:7467:7475::2",64)
             .addDisallowedApplication(getPackageName());
+        // Without IPv6 egress, do not offer an unreachable IPv6 route or DNS.
+        // Do not call allowFamily(): an unsupported family must not escape VPN.
+        if(ipv6)builder.addAddress("fd82:7467:7475::2",64);
         for(String block:VPN_ROUTES){
+            if(!ipv6&&block.indexOf(':')>=0)continue;
             stage="маршрут "+block;
             String[] part=block.split("/");
             builder.addRoute(part[0],Integer.parseInt(part[1]));
         }
         stage="настройка DNS";
-        ConnectivityManager cm=getSystemService(ConnectivityManager.class);
-        LinkProperties properties=null;
-        // This package is excluded from its own VPN; use the current physical
-        // network, not DNS addresses learned from a different VPN.
-        try{Network active=physicalNetwork(cm);properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean dns=false;
-        if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if(ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
+        if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if((!ipv6&&ip instanceof Inet6Address)||ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
         if(!dns){builder.addDnsServer("1.1.1.1");builder.addDnsServer("9.9.9.9");}
         stage="создание интерфейса TUN";
         tun=builder.establish();

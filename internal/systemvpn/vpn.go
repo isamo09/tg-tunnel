@@ -16,6 +16,7 @@ import (
 
 	"github.com/isamo09/tg-tunnel/internal/general"
 	"github.com/isamo09/tg-tunnel/internal/netpath"
+	"github.com/isamo09/tg-tunnel/internal/procutil"
 	"github.com/isamo09/tg-tunnel/internal/tunnel"
 )
 
@@ -26,9 +27,11 @@ type command struct {
 
 func cmd(bin string, args ...string) command { return command{bin, args} }
 func (c command) run() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	b, e := exec.CommandContext(ctx, c.bin, c.args...).CombinedOutput()
+	process := exec.CommandContext(ctx, c.bin, c.args...)
+	procutil.HideConsole(process)
+	b, e := process.CombinedOutput()
 	if e != nil {
 		return "", fmt.Errorf("%s %s: %w: %s", c.bin, strings.Join(c.args, " "), e, strings.TrimSpace(string(b)))
 	}

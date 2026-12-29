@@ -2,6 +2,7 @@ package general
 
 import (
 	"crypto/tls"
+	"context"
 	"io"
 	"net"
 	"testing"
@@ -121,4 +122,29 @@ func TestTunnelShortDirectRequest(t *testing.T) {
  data:=make([]byte,1)
  if _,e=io.ReadFull(a,data);e!=nil || string(data)!="x" { t.Fatalf("direct short request: %q %v",data,e) }
  if st:=p.Status();st.Direct!=1 || st.Modified!=0 { t.Fatalf("unexpected direct stats: %+v",st) }
+}
+
+
+// UDP/443 is deliberately forwarded unchanged; it must not inflate TLS stats.
+func TestTunnelUDP443Diagnostic(t *testing.T) {
+	p, e := New(0, Defaults())
+	if e != nil { t.Fatal(e) }
+	if e = p.Start(); e != nil { t.Fatal(e) }
+	defer p.Stop()
+	remote, echo := net.Pipe()
+	defer echo.Close()
+	p.SetTunnelDialer(func(context.Context, string, string) (net.Conn, error) { return remote, nil })
+	go func() {
+		b := make([]byte, 4)
+		if _, e := io.ReadFull(echo, b); e == nil { _, _ = echo.Write(b) }
+	}()
+	a, b := net.Pipe()
+	defer a.Close()
+	go p.ForwardUDP(b, "192.0.2.1:443")
+	a.SetDeadline(time.Now().Add(2*time.Second))
+	if _, e = a.Write([]byte("test")); e != nil { t.Fatal(e) }
+	got := make([]byte,4)
+	if _, e = io.ReadFull(a,got); e != nil || string(got)!="test" { t.Fatalf("UDP echo: %q %v",got,e) }
+	st := p.Status()
+	if st.UDP443 != 1 || st.Direct != 1 || st.Modified != 0 || st.TLSNames != 0 { t.Fatalf("unexpected stats: %+v",st) }
 }

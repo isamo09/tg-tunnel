@@ -13,6 +13,7 @@ import (
 	"github.com/isamo09/tg-tunnel/internal/core"
 	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
+	"github.com/isamo09/tg-tunnel/internal/procutil"
 	"github.com/isamo09/tg-tunnel/internal/selfupdate"
 	"github.com/isamo09/tg-tunnel/internal/settings"
 	"github.com/isamo09/tg-tunnel/internal/systemvpn"
@@ -290,6 +291,7 @@ func Open(url string) error {
 	default:
 		cmd = exec.Command("xdg-open", url)
 	}
+	procutil.HideConsole(cmd)
 	if e := cmd.Start(); e != nil {
 		return e
 	}
@@ -314,6 +316,7 @@ func NetworkSettings() error {
 			return fmt.Errorf("open network settings manually")
 		}
 	}
+	procutil.HideConsole(cmd)
 	if e := cmd.Start(); e != nil {
 		return e
 	}
