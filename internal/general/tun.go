@@ -72,9 +72,12 @@ func serverNameOffset(b []byte) (string, int) {
 // queued. A short bounded read identifies the failed HTTPS destination without
 // doing reverse DNS or changing the destination address.
 func failedDialName(c net.Conn) string {
-	_ = c.SetReadDeadline(time.Now().Add(150*time.Millisecond))
+	return failedDialNameBuffered(c,bufio.NewReaderSize(c,16389))
+}
+
+func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
+	_ = c.SetReadDeadline(time.Now().Add(350*time.Millisecond))
 	defer c.SetReadDeadline(time.Time{})
-	b := bufio.NewReaderSize(c,16389)
 	h,err := b.Peek(5)
 	if err!=nil || h[0]!=22 || h[1]!=3 {return ""}
 	n:=int(binary.BigEndian.Uint16(h[3:5]))
@@ -118,15 +121,43 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.total.Add(1)
 	defer p.active.Add(-1)
 	_, port, _ := net.SplitHostPort(address)
-	if network=="tcp" && r.dialBackoff.blocked(address,time.Now()) {
+	var b *bufio.Reader
+	if network=="tcp" {
+		b=bufio.NewReaderSize(c,16389)
+		if (contains(rules.Groups,"Telegram")||force) && p.telegram!=nil {
+			if handled,err:=p.telegram.TryTransparent(r.ctx,c,b,address);handled {
+				p.selected.Add(1)
+				if err!=nil && r.ctx.Err()==nil && !errors.Is(err,io.EOF) && !errors.Is(err,net.ErrClosed) {p.telegramFailed.Add(1);p.recordError(fmt.Errorf("TUN Telegram WSS: %w",err))}
+				return
+			}
+		}
+	}
+	blocked:=network=="tcp" && r.dialBackoff.blocked(address,time.Now())
+	var remote net.Conn
+	var e error
+	if !blocked {
+		ctx,cancel:=context.WithTimeout(r.ctx,8*time.Second)
+		remote,e=dial(ctx,network,address)
+		cancel()
+	}
+	var failedHost string
+	recovered:=false
+	effectiveAddress:=address
+	if network=="tcp" && port=="443" && (blocked||e!=nil) && r.ctx.Err()==nil {
+		failedHost=failedDialNameBuffered(c,b)
+		if failedHost!="" && (force||rules.Matches(failedHost)) {
+			if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
+				// A fresh TCP connection only; ClientHello is still buffered.
+				if e!=nil {var ne net.Error;if errors.As(e,&ne)&&ne.Timeout(){p.tcpDialTimeouts.Add(1);r.dialBackoff.timeout(address,time.Now())}}
+				remote=alt;e=nil;blocked=false;recovered=true;effectiveAddress=target;p.httpsRecovered.Add(1)
+			}
+		}
+	}
+	if blocked {
 		p.tcpDialDeferred.Add(1)
-		// Avoid instant reconnect loops while respecting the service stop.
 		select {case <-r.ctx.Done():case <-time.After(time.Second):}
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
-	remote, e := dial(ctx, network, address)
-	cancel()
 	if e != nil {
 		if r.ctx.Err() == nil {
 			err := fmt.Errorf("TUN %s dial %s: %w", network, address, e)
@@ -136,7 +167,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					p.tcpDialTimeouts.Add(1)
 					r.dialBackoff.timeout(address,time.Now())
 					if port=="443" {
-						if name:=failedDialName(c); name!="" {err=fmt.Errorf("%s: %w",name,err)}
+						if failedHost!="" {err=fmt.Errorf("%s: %w",failedHost,err)}
 					}
 					err = fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)", err)
 					msg:=err.Error()
@@ -151,7 +182,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		}
 		return
 	}
-	if network=="tcp" {r.dialBackoff.success(address)}
+	if network=="tcp" && !recovered {r.dialBackoff.success(address)}
 	defer func() { remote.Close(); r.remove(remote) }()
 	if !r.add(remote) {
 		return
@@ -207,7 +238,6 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	retryEligible := port == "443" && rules.Technique == "auto"
 	if !retryEligible {startRelay(nil)}
 
-	b := bufio.NewReaderSize(c, 16389)
 	host, _, _ := net.SplitHostPort(address)
 	selected := force || rules.Matches(host)
 	// Give client-first protocols a short opportunity to identify the destination.
@@ -264,7 +294,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					record := append([]byte(nil),hello...)
 					_,_ = b.Discard(len(record))
 					var err error
-					remote,prefix,err = p.retryHello(r,remote,dial,address,host,record,token)
+					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,host,record,token)
 					if err!=nil {
 						if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
 						return

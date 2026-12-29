@@ -254,6 +254,11 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 		return e
 	}
 	c.SetReadDeadline(time.Time{})
+	return p.relay(ctx,c,c,r,in,out)
+}
+
+func (p *Proxy) relay(ctx context.Context,c net.Conn,source io.Reader,r route,in,out cipher.Stream) error {
+	var e error
 	// A failed relay header may be retried safely before any client packet is
 	// forwarded. Each retry generates new obfuscation keys. Never replay data.
 	var w wire
@@ -305,7 +310,8 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	results := make(chan result, 2)
 	var delivered atomic.Bool
 	go func() {
-		reader := streamReader{c, in}
+		reader := source
+		if in!=nil {reader=streamReader{source,in}}
 		for {
 			packet, e := readPacket(reader, r.tag)
 			if e != nil {
@@ -328,7 +334,7 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 				return
 			}
 			dec.XORKeyStream(b, b)
-			out.XORKeyStream(b, b)
+			if out!=nil {out.XORKeyStream(b,b)}
 			c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			if e = writeAll(c, b); e != nil {
 				results <- result{e, false}

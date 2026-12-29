@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"github.com/isamo09/tg-tunnel/internal/netpath"
+	"github.com/isamo09/tg-tunnel/internal/core"
 	"io"
 	"net"
 	"net/http"
@@ -179,6 +180,9 @@ func (r Rules) Matches(host string) bool {
 }
 
 type Stats struct {
+	TelegramWSS int64 `json:"telegramWSS"`
+	TelegramFailed int64 `json:"telegramFailed"`
+	HTTPSRecovered int64 `json:"httpsRecovered"`
 	Running   bool   `json:"running"`
 	Port      int    `json:"port"`
 	AppPort   int    `json:"appPort"`
@@ -211,6 +215,8 @@ type Stats struct {
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
+	telegram *core.Proxy
+	telegramFailed, httpsRecovered atomic.Int64
 	routes                                                      autoRoutes
 	mu                                                          sync.Mutex
 	rules                                                       Rules
@@ -229,6 +235,7 @@ type Proxy struct {
 	tunTCP, tunUDP                                              chan struct{}
 }
 type running struct {
+	httpsAlternative httpsAlternatives
 	dialBackoff endpointBackoff
 	servers []*http.Server
 	ctx     context.Context
@@ -243,7 +250,9 @@ func New(port int, r Rules) (*Proxy, error) {
 	if e != nil {
 		return nil, e
 	}
-	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
+	tg,e:=core.New(core.Config{DCIPs:map[int]string{2:"149.154.167.220",4:"149.154.167.220"}})
+	if e!=nil {return nil,e}
+	p := &Proxy{telegram:tg,rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.preferTCP.Store(r.PreferTCP)
 	p.dial = safeDial
 	p.tunDial = defaultTunnelDial
@@ -287,7 +296,8 @@ func (p *Proxy) Status() Stats {
 	lastTCP,lastTLS:="",""
 	if v:=p.lastTCPTimeout.Load();v!=nil{lastTCP=*v}
 	if v:=p.lastTLSFailure.Load();v!=nil{lastTLS=*v}
-	return Stats{LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	tg:=p.telegram.Status()
+	return Stats{TelegramWSS:tg.WSS, TelegramFailed:p.telegramFailed.Load(),HTTPSRecovered:p.httpsRecovered.Load(),LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load()+tg.Up, Down: p.down.Load()+tg.Down, Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
@@ -298,7 +308,7 @@ func (p *Proxy) recordDNSError(e error) {
 	msg := e.Error()
 	p.lastDNSError.Store(&msg)
 }
-func (p *Proxy) ResetRoutes() { p.routes.reset() }
+func (p *Proxy) ResetRoutes() { p.routes.reset(); p.telegram.ResetStrategies() }
 
 func (p *Proxy) recordTLSFailure(e error) {
 	p.tlsFirstFailures.Add(1)
