@@ -1,0 +1,231 @@
+name: Recover Apple and publish Build 21
+on:
+  push:
+    branches: ['ci/recover-apple-21']
+    paths: ['.github/workflows/recover-apple-21.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  TG_VERSION: v0.7.1-build.21
+  TG_VERSION_CODE: '21'
+  SOURCE_SHA: 7b57cf280bc636a1a3d3b28d971c155d49c621de
+  SOURCE_RUN: '52563035300'
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7b57cf280bc636a1a3d3b28d971c155d49c621de
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: go test ./internal/systemvpn ./internal/modes ./internal/desktop
+      - name: Test creating native utun without installing routes
+        shell: bash
+        run: |
+          go test -c -o /tmp/tg-real-utun.test ./internal/systemvpn
+          if sudo -n true; then sudo -n env TG_TEST_UTUN=1 /tmp/tg-real-utun.test -test.v -test.run '^TestNativeUTUNDevice$'; else echo "::warning::sudo unavailable; utun check skipped"; fi
+      - name: Generate icon
+        run: |
+          python -m pip install Pillow==11.3.0
+          python scripts/desktop-icon.py icons
+      - name: Build native macOS WebKit apps
+        id: mac_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          for arch in amd64 arm64; do
+            name="tg-tunnel-desktop-darwin-$arch"
+            app="package/TG Tunnel.app/Contents"
+            mkdir -p "$app/MacOS" "$app/Resources"
+            CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" go build -tags desktop -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "$app/MacOS/tg-tunnel" ./cmd/tg-tray
+            cp icons/icon.icns "$app/Resources/icon.icns"
+            cp scripts/macos-info.plist "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tg-tunnel' "$app/Info.plist"
+            short="${TG_VERSION%%-*}"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
+            /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
+            file "$app/MacOS/tg-tunnel"
+            lipo "$app/MacOS/tg-tunnel" -verify_arch "$(if [[ $arch == amd64 ]]; then echo x86_64; else echo arm64; fi)"
+            codesign --force --sign - "package/TG Tunnel.app"
+            codesign --verify --deep --strict "package/TG Tunnel.app"
+            cp "$app/MacOS/tg-tunnel" "release-files/$name"
+            cp LICENSE README.md package/
+            (cd package && zip -yr "../release-files/$name.zip" .)
+            rm -rf package
+          done
+          app="package/TG Tunnel.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Resources"
+          lipo -create release-files/tg-tunnel-desktop-darwin-amd64 release-files/tg-tunnel-desktop-darwin-arm64 -output "$app/MacOS/tg-tunnel"
+          lipo "$app/MacOS/tg-tunnel" -verify_arch x86_64 arm64
+          cp icons/icon.icns "$app/Resources/icon.icns"
+          cp scripts/macos-info.plist "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tg-tunnel' "$app/Info.plist"
+          short="${TG_VERSION%%-*}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          codesign --force --sign - "package/TG Tunnel.app"
+          codesign --verify --deep --strict "package/TG Tunnel.app"
+          cp LICENSE README.md package/
+          (cd package && zip -yr ../release-files/tg-tunnel-desktop-darwin-universal.zip .)
+      - uses: actions/upload-artifact@v4
+        id: mac_upload
+        with:
+          name: tg-tunnel-desktop-macos
+          path: release-files/*
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7b57cf280bc636a1a3d3b28d971c155d49c621de
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+      - name: Build XCFramework
+        id: ios_build
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=v0.0.0-20261210021432-8278c22f72ca
+          go install golang.org/x/mobile/cmd/gomobile@$version
+          go install golang.org/x/mobile/cmd/gobind@$version
+          export PATH="$(go env GOPATH)/bin:$PATH"
+          go get -tool golang.org/x/mobile/cmd/gobind@$version
+          gomobile init
+          rm -rf package
+          mkdir -p package
+          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios/arm64,iossimulator/arm64,iossimulator/amd64 -o package/TGTunnel.xcframework ./mobile
+          test -f package/TGTunnel.xcframework/Info.plist
+          plutil -lint package/TGTunnel.xcframework/Info.plist
+          cp LICENSE README.md package/
+          cp -r licenses package/
+          (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
+      - uses: actions/upload-artifact@v4
+        id: ios_upload
+        with:
+          name: tg-tunnel-ios-library
+          path: tg-tunnel-ios-library.zip
+          if-no-files-found: error
+
+
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify original run and reuse its completed builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$SOURCE_SHA"
+          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" = completed
+          gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json jobs --jq '.jobs[] | [.name,.conclusion] | @tsv'
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52563035300
+          repository: isamo09/tg-tunnel
+          pattern: tg-tunnel-*
+          merge-multiple: true
+          path: release
+      - name: Publish verified non-Apple-GUI packages without waiting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in tg-tunnel-android.apk tg-tunnel-android-verification.txt; do test -s "release/$f"; done
+          grep -q 'Signing: persistent owner key, certificate pinned and verified' release/tg-tunnel-android-verification.txt
+          for arch in amd64 arm64; do
+            for f in "tg-tunnel-windows-$arch.exe" "tg-tunnel-linux-$arch" "tg-tunnel-desktop-linux-$arch.zip" "tg-tunnel-darwin-$arch.zip"; do test -s "release/$f"; done
+          done
+          rm -f release/app-debug.apk
+          (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
+          printf 'Build 21 from %s. Windows, Linux, Android and macOS command-line artifacts from the verified original CI run. Native macOS GUI and iOS XCFramework are added separately if their builds succeed; see the attached assets. Physical device execution and real Telegram connectivity are not verified.\n\nAndroid verification:\n\n' "$SOURCE_SHA" > notes.md
+          cat release/tg-tunnel-android-verification.txt >> notes.md
+          if gh release view "$TG_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TG_VERSION" --jq .sha)" = "$SOURCE_SHA"
+            # Do not overwrite a manifest with missing files on a base-only rerun.
+            if gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir previous; then
+              awk 'NR==FNR {seen[$2]=1;next} !($2 in seen)' release/SHA256SUMS.txt previous/SHA256SUMS.txt >> preserved.txt
+              cat preserved.txt >> release/SHA256SUMS.txt
+            fi
+            gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --prerelease
+          else
+            gh release create "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --notes-file notes.md --prerelease
+          fi
+
+  publish-macos:
+    needs: [publish, macos]
+    if: needs.publish.result == 'success' && needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tg-tunnel-release-manifest-v0.7.1-build.21
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-desktop-macos
+          path: release
+      - name: Append verified macos assets and update shared checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TG_VERSION" --jq .sha)" = "$SOURCE_SHA"
+          for f in tg-tunnel-desktop-darwin-universal.zip tg-tunnel-desktop-darwin-amd64.zip tg-tunnel-desktop-darwin-arm64.zip; do test -s "release/$f"; done
+          (cd release && sha256sum tg-tunnel-desktop-darwin-* > SHA256SUMS-macos.txt)
+          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir previous
+          awk 'NR==FNR {seen[$2]=1;next} !($2 in seen)' release/SHA256SUMS-macos.txt previous/SHA256SUMS.txt > combined.txt
+          cat release/SHA256SUMS-macos.txt >> combined.txt
+          sort -k2 combined.txt > release/SHA256SUMS.txt
+          gh release upload "$TG_VERSION" release/tg-tunnel-desktop-darwin-* release/SHA256SUMS-macos.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TG_VERSION" release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+
+  publish-ios:
+    needs: [publish, ios]
+    if: needs.publish.result == 'success' && needs.ios.result == 'success'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: tg-tunnel-release-manifest-v0.7.1-build.21
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-ios-library
+          path: release
+      - name: Append verified ios assets and update shared checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TG_VERSION" --jq .sha)" = "$SOURCE_SHA"
+          for f in tg-tunnel-ios-library.zip; do test -s "release/$f"; done
+          (cd release && sha256sum tg-tunnel-ios-library.zip > SHA256SUMS-ios.txt)
+          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt --dir previous
+          awk 'NR==FNR {seen[$2]=1;next} !($2 in seen)' release/SHA256SUMS-ios.txt previous/SHA256SUMS.txt > combined.txt
+          cat release/SHA256SUMS-ios.txt >> combined.txt
+          sort -k2 combined.txt > release/SHA256SUMS.txt
+          gh release upload "$TG_VERSION" release/tg-tunnel-ios-library.zip release/SHA256SUMS-ios.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TG_VERSION" release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
