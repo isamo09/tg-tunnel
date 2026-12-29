@@ -1,0 +1,69 @@
+package general
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"net"
+	"time"
+)
+
+// Require exactly one complete ClientHello in a single ordinary TLS record.
+// Never retry a partial/multi-message record or any post-handshake data.
+func singleClientHello(b []byte) bool {
+	if len(b)<9 || b[0]!=22 || b[1]!=3 || b[5]!=1 {return false}
+	n:=int(b[3])<<8|int(b[4])
+	h:=int(b[6])<<16|int(b[7])<<8|int(b[8])
+	return n==len(b)-5 && h==n-4
+}
+
+// retryHello owns at most one new upstream socket. Stop once ANY server byte
+// is received (even a TLS alert); never replay after the peer has responded.
+func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, host string, record []byte) (net.Conn, []byte,error) {
+	choice := p.routes.pick(host)
+	attempt := func(c net.Conn, technique string, timeout time.Duration) ([]byte,error,time.Duration) {
+		began:=time.Now()
+		_ = c.SetDeadline(began.Add(timeout))
+		defer c.SetDeadline(time.Time{})
+		n,modified,err:=firstTLS(bufio.NewReaderSize(bytes.NewReader(record),len(record)),c,technique)
+		p.up.Add(int64(n))
+		if modified {p.modified.Add(1)}
+		if err!=nil { return nil,err,time.Since(began) }
+		var first [1]byte
+		n,err=io.ReadFull(c,first[:])
+		return first[:n],err,time.Since(began)
+	}
+	prefix,err,latency:=attempt(remote,choice,3*time.Second)
+	if len(prefix)>0 {
+		p.routes.report(host,choice,prefix[0]==22||prefix[0]==23,time.Now())
+		p.routes.measured(choice,latency)
+		return remote,prefix,nil
+	}
+	if r.ctx.Err()!=nil {return remote,nil,r.ctx.Err()}
+	p.routes.report(host,choice,false,time.Now())
+	if err==nil {err=io.ErrUnexpectedEOF}
+	oldErr:=err
+	remote.Close()
+	r.remove(remote)
+	ctx,cancel:=context.WithTimeout(r.ctx,4*time.Second)
+	replacement,err:=dial(ctx,"tcp",addr)
+	cancel()
+	if err!=nil {return remote,nil,fmt.Errorf("initial TLS: %v; retry TCP: %w",oldErr,err)}
+	if !r.add(replacement) {replacement.Close();return remote,nil,context.Canceled}
+	remote=replacement
+	p.tlsRetries.Add(1)
+	next:=nextTechnique(choice)
+	prefix,err,latency=attempt(remote,next,5*time.Second)
+	if len(prefix)>0 {
+		if prefix[0]==22||prefix[0]==23 {
+			p.routes.confirmedFallback(host,choice,next,latency)
+			p.tlsRecovered.Add(1)
+		}
+		return remote,prefix,nil
+	}
+	if err==nil {err=io.ErrUnexpectedEOF}
+	p.routes.report(host,next,false,time.Now())
+	return remote,nil,fmt.Errorf("initial TLS: %v; retry TLS: %w",oldErr,err)
+}

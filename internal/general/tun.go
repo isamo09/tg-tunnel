@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -99,6 +100,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	if e != nil {
 		if r.ctx.Err() == nil {
 			err := fmt.Errorf("TUN %s dial %s: %w", network, address, e)
+			if network == "tcp" {
+				var ne net.Error
+				if errors.As(e,&ne) && ne.Timeout() { p.tcpDialTimeouts.Add(1); err = fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)", err) }
+			}
 			if port == "53" || port == "853" {
 				p.recordDNSError(err)
 			} else {
@@ -107,11 +112,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		}
 		return
 	}
-	defer remote.Close()
+	defer func() { remote.Close(); r.remove(remote) }()
 	if !r.add(remote) {
 		return
 	}
-	defer r.remove(remote)
 	if network == "udp" {
 		p.direct.Add(1)
 		idle := 60 * time.Second
@@ -133,19 +137,32 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	defer close(finished)
 	activity:=newFlowActivity()
 	closeBoth:=func(){c.Close();remote.Close()}
-	go watchDrain(r.ctx,firstHalf,finished,activity,60*time.Second,closeBoth)
-	probe := &tlsProbe{source: remote, routes: &p.routes}
-	defer probe.finish()
-	go func() {
-		defer close(done)
-		defer func(){firstHalf<-struct{}{}}()
-		n, err := io.Copy(activityWriter{c,activity}, probe)
-		p.down.Add(n)
-		if err!=nil {closeBoth();return}
-		if w, ok := c.(interface{ CloseWrite() error }); ok {
-			_ = w.CloseWrite()
-		} else {c.Close()}
-	}()
+	var probe *tlsProbe
+	startRelay := func(prefix []byte) {
+		go watchDrain(r.ctx,firstHalf,finished,activity,60*time.Second,closeBoth)
+		probe = &tlsProbe{source: remote, routes: &p.routes}
+		go func() {
+			defer close(done)
+			defer func(){firstHalf<-struct{}{}}()
+			if len(prefix)>0 {
+				n, err := activityWriter{c,activity}.Write(prefix)
+				p.down.Add(int64(n))
+				if err!=nil || n!=len(prefix) {closeBoth();return}
+			}
+			n, err := io.Copy(activityWriter{c,activity}, probe)
+			p.down.Add(n)
+			if err!=nil {closeBoth();return}
+			if w, ok := c.(interface{ CloseWrite() error }); ok {
+				_ = w.CloseWrite()
+			} else {c.Close()}
+		}()
+	}
+	defer func(){if probe!=nil{probe.finish()}}()
+	// In auto HTTPS mode only, defer downstream relay until a complete
+	// ClientHello can be tested. All other protocols retain server-first relay.
+	retryEligible := port == "443" && rules.Technique == "auto"
+	if !retryEligible {startRelay(nil)}
+
 	b := bufio.NewReaderSize(c, 16389)
 	host, _, _ := net.SplitHostPort(address)
 	selected := force || rules.Matches(host)
@@ -183,7 +200,35 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	} else {
 		p.direct.Add(1)
 	}
-	if selected && rules.Technique != "direct" && e == nil && b.Buffered() >= 5 {
+	handled := false
+	if retryEligible {
+		var prefix []byte
+		if selected && completeHello && b.Buffered() >= 5 {
+			header,_ := b.Peek(5)
+			size := int(binary.BigEndian.Uint16(header[3:5]))
+			if size >= 8 && size <= 16384 && b.Buffered() >= size+5 {
+				hello,_ := b.Peek(size+5)
+				if singleClientHello(hello) {
+					// No other TLS record, early data, or HTTP bytes are sent
+					// until a response arrives. Only this initial handshake
+					// record may be repeated on a fresh upstream socket.
+					record := append([]byte(nil),hello...)
+					_,_ = b.Discard(len(record))
+					var err error
+					remote,prefix,err = p.retryHello(r,remote,dial,address,host,record)
+					if err!=nil {
+						if r.ctx.Err()==nil {p.recordError(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
+						return
+					}
+					handled = true
+					activity.touch()
+				}
+			}
+		}
+		startRelay(prefix)
+	}
+
+	if !handled && selected && rules.Technique != "direct" && e == nil && b.Buffered() >= 5 {
 		// Do not wait again on an incomplete record.
 		h, _ := b.Peek(5)
 		n := int(binary.BigEndian.Uint16(h[3:5]))

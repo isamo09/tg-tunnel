@@ -192,6 +192,9 @@ type Stats struct {
 	TCPFallbackPackets int64 `json:"tcpFallbackPackets"`
 	DNSErrors int64 `json:"dnsErrors"`
 	LastDNSError string `json:"lastDNSError,omitempty"`
+	TCPDialTimeouts int64 `json:"tcpDialTimeouts"`
+	TLSRetries int64 `json:"tlsRetries"`
+	TLSRecovered int64 `json:"tlsRecovered"`
 	TLSNames  int64  `json:"tlsNames"`
 	SelectedNoTLS int64 `json:"selectedNoTLS"`
 	Up        int64  `json:"up"`
@@ -212,6 +215,7 @@ type Proxy struct {
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
 	udp443, tlsNames, selectedNoTLS                              atomic.Int64
 	udp443Replies, tcpFallbackPackets, dnsErrors                atomic.Int64
+	tcpDialTimeouts, tlsRetries, tlsRecovered atomic.Int64
 	lastDNSError                                                atomic.Pointer[string]
 	preferTCP                                                  atomic.Bool
 	lastError                                                   atomic.Pointer[string]
@@ -273,7 +277,7 @@ func (p *Proxy) Status() Stats {
 	}
 	lastDNS := ""
 	if v := p.lastDNSError.Load(); v != nil { lastDNS = *v }
-	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	return Stats{LastError: last, TCPDialTimeouts: p.tcpDialTimeouts.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }

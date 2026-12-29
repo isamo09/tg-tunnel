@@ -148,3 +148,67 @@ func TestTunnelUDP443Diagnostic(t *testing.T) {
 	st := p.Status()
 	if st.UDP443 != 1 || st.UDP443Replies != 1 || st.Direct != 1 || st.Modified != 0 || st.TLSNames != 0 { t.Fatalf("unexpected stats: %+v",st) }
 }
+
+// The first connection closes without responding. The alternative sees only
+// the ClientHello; queued application data must wait for a server response.
+func TestTunnelAutoRetriesOnlyHello(t *testing.T) {
+	p, err := New(0, Defaults())
+	if err != nil {t.Fatal(err)}
+	if err = p.Start(); err != nil {t.Fatal(err)}
+	defer p.Stop()
+
+	// A synthetic complete ClientHello is sufficient to exercise record framing.
+	hello := []byte{22,3,1,0,8,1,0,0,4,10,11,12,13}
+	trailing := []byte{23,3,3,0,3,5,6,7}
+	first,firstPeer:=net.Pipe()
+	second,secondPeer:=net.Pipe()
+	defer firstPeer.Close()
+	defer secondPeer.Close()
+	dials:=0
+	p.SetTunnelDialer(func(context.Context,string,string)(net.Conn,error){
+		dials++
+		switch dials {case 1:return first,nil;case 2:return second,nil}
+		return nil,io.ErrUnexpectedEOF
+	})
+	peerResult:=make(chan error,1)
+	go func(){
+		defer firstPeer.Close()
+		b:=make([]byte,len(hello))
+		_,e:=io.ReadFull(firstPeer,b)
+		if e!=nil {peerResult<-e;return}
+		if string(b)!=string(hello){peerResult<-io.ErrUnexpectedEOF;return}
+	}()
+	go func(){
+		defer secondPeer.Close()
+		// Record splitting increases the wire size by five bytes.
+		b:=make([]byte,len(hello)+5)
+		if _,e:=io.ReadFull(secondPeer,b);e!=nil {peerResult<-e;return}
+		if b[0]!=22 || b[9]!=22 {peerResult<-io.ErrUnexpectedEOF;return}
+		// A deadline confirms the queued application record was not sent.
+		secondPeer.SetReadDeadline(time.Now().Add(40*time.Millisecond))
+		var early [1]byte
+		if n,_:=secondPeer.Read(early[:]);n!=0 {peerResult<-io.ErrUnexpectedEOF;return}
+		secondPeer.SetReadDeadline(time.Time{})
+		if _,e:=secondPeer.Write([]byte{22});e!=nil {peerResult<-e;return}
+		b=make([]byte,len(trailing))
+		if _,e:=io.ReadFull(secondPeer,b);e!=nil {peerResult<-e;return}
+		if string(b)!=string(trailing){peerResult<-io.ErrUnexpectedEOF;return}
+		peerResult<-nil
+	}()
+	a,b:=net.Pipe()
+	defer a.Close()
+	go p.ForwardTCP(b,"192.0.2.1:443",true)
+	a.SetDeadline(time.Now().Add(3*time.Second))
+	if _,err=a.Write(append(append([]byte(nil),hello...),trailing...));err!=nil {t.Fatal(err)}
+	var reply [1]byte
+	if _,err=io.ReadFull(a,reply[:]);err!=nil||reply[0]!=22 {t.Fatalf("reply %v %v",reply,err)}
+	select {case err=<-peerResult:if err!=nil{t.Fatal(err)};case <-time.After(time.Second):t.Fatal("peer timed out")}
+	st:=p.Status()
+	if st.TLSRetries!=1||st.TLSRecovered!=1||st.Route.Last!="records" {t.Fatalf("unexpected retry stats: %+v",st)}
+}
+func TestSingleClientHello(t *testing.T){
+	h:=[]byte{22,3,1,0,8,1,0,0,4,10,11,12,13}
+	if !singleClientHello(h)||singleClientHello(h[:len(h)-1])||singleClientHello(append(h,1)) {t.Fatal("wrong TLS record boundary")}
+	h[8]=3
+	if singleClientHello(h){t.Fatal("accepted partial handshake")}
+}

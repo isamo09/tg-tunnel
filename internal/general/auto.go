@@ -172,3 +172,36 @@ func (p *tlsProbe) finish() {
 	defer p.mu.Unlock()
 	p.failIfRemoteEnded()
 }
+
+
+// confirmedFallback promotes a route only when the failed candidate is still
+// current (or another concurrent flow already promoted the same alternative).
+func (a *autoRoutes) confirmedFallback(host, failed, next string, latency time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h, ok := a.hosts[host]
+	if !ok { return }
+	current := techniques[h.choice]
+	if current != failed && current != next { return }
+	if current != next {
+		for i,t := range techniques {
+			if t == next {
+				h.choice = i
+				h.changed = time.Now()
+				a.switches++
+				break
+			}
+		}
+	}
+	h.failures = 0
+	a.hosts[host] = h
+	a.successes++
+	a.last = next
+	a.latency = float64(latency.Milliseconds())
+}
+func nextTechnique(choice string) string {
+	for i,t := range techniques {
+		if t == choice { return techniques[(i+1)%len(techniques)] }
+	}
+	return techniques[0]
+}
