@@ -69,7 +69,7 @@ type Manager struct {
 }
 
 func New(p *core.Proxy, path, initial string) (*Manager, error) {
-	c := Config{General: general.Defaults(), PresetRevision: 1}
+	c := Config{General: general.Defaults(), PresetRevision: 2}
 	migrate := false
 	if path != "" {
 		if b, e := os.ReadFile(path); e == nil {
@@ -94,6 +94,15 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 			}
 		}
 		c.PresetRevision = 1
+		migrate = true
+	}
+	if c.PresetRevision < 2 {
+		found := false
+		for _, old := range c.General.Groups {
+			if old == "Speedtest" { found = true }
+		}
+		if !found { c.General.Groups = append(c.General.Groups, "Speedtest") }
+		c.PresetRevision = 2
 		migrate = true
 	}
 	if c.KeepGeneral == nil {

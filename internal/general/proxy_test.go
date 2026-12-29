@@ -140,3 +140,15 @@ func TestPresetAndroidPackages(t *testing.T) {
 		t.Fatal("disabled groups must not select apps")
 	}
 }
+
+func TestPreferTCPAndSpeedtest(t *testing.T) {
+	r := Defaults()
+	if r.PreferTCP || !r.Matches("www.speedtest.net") || !r.MatchesApp("org.zwanoo.android.speedtest") {
+		t.Fatal("unexpected default rules")
+	}
+	r.PreferTCP = true
+	p,e := New(0,r)
+	if e != nil || !p.PreferTCP() || !p.Status().Rules.PreferTCP { t.Fatalf("prefer TCP not preserved: %v",e) }
+	r.PreferTCP = false
+	if e = p.SetRules(r); e != nil || p.PreferTCP() { t.Fatalf("could not restore UDP: %v",e) }
+}

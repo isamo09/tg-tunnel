@@ -36,6 +36,7 @@ var Presets = []Group{
 	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}, []string{"com.twitter.android", "com.twitter.android.lite"}},
 	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}, []string{"org.thoughtcrime.securesms"}},
 	{"Wikipedia", []string{"wikipedia.org", "wikimedia.org", "wikimediafoundation.org", "wikidata.org", "wikisource.org", "wiktionary.org", "wikiquote.org", "wikibooks.org", "wikinews.org", "wikiversity.org", "wikivoyage.org", "mediawiki.org"}, []string{"org.wikipedia", "org.wikipedia.beta"}},
+	{"Speedtest", []string{"speedtest.net", "ookla.com", "speedtestcustom.com"}, []string{"org.zwanoo.android.speedtest"}},
 	{"Google Search", []string{"google.com", "google.ru", "gstatic.com"}, []string{"com.google.android.googlequicksearchbox"}},
 	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}, []string{"com.github.android"}},
 }
@@ -44,6 +45,7 @@ type Rules struct {
 	Groups    []string `json:"groups"`
 	Custom    []string `json:"custom"`
 	Technique string   `json:"technique"`
+	PreferTCP bool `json:"preferTCP,omitempty"`
 }
 
 func Defaults() Rules {
@@ -61,7 +63,7 @@ func Normalize(r Rules) (Rules, error) {
 	if len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
 		return r, fmt.Errorf("too many rules")
 	}
-	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}}
+	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}, PreferTCP: r.PreferTCP}
 	for _, name := range r.Groups {
 		found := false
 		for _, g := range Presets {
@@ -186,6 +188,10 @@ type Stats struct {
 	Selected  int64  `json:"selected"`
 	Modified  int64  `json:"modified"`
 	UDP443    int64  `json:"udp443"`
+	UDP443Replies int64 `json:"udp443Replies"`
+	TCPFallbackPackets int64 `json:"tcpFallbackPackets"`
+	DNSErrors int64 `json:"dnsErrors"`
+	LastDNSError string `json:"lastDNSError,omitempty"`
 	TLSNames  int64  `json:"tlsNames"`
 	SelectedNoTLS int64 `json:"selectedNoTLS"`
 	Up        int64  `json:"up"`
@@ -205,6 +211,9 @@ type Proxy struct {
 	dial, tunDial                                               dialFunc
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
 	udp443, tlsNames, selectedNoTLS                              atomic.Int64
+	udp443Replies, tcpFallbackPackets, dnsErrors                atomic.Int64
+	lastDNSError                                                atomic.Pointer[string]
+	preferTCP                                                  atomic.Bool
 	lastError                                                   atomic.Pointer[string]
 	sem                                                         chan struct{}
 	tunTCP, tunUDP                                              chan struct{}
@@ -224,6 +233,7 @@ func New(port int, r Rules) (*Proxy, error) {
 		return nil, e
 	}
 	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
+	p.preferTCP.Store(r.PreferTCP)
 	p.dial = safeDial
 	p.tunDial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		return netpath.Dialer().DialContext(ctx, network, address)
@@ -249,6 +259,7 @@ func (p *Proxy) SetRules(r Rules) error {
 		p.routes.reset()
 	}
 	p.rules = r
+	p.preferTCP.Store(r.PreferTCP)
 	p.mu.Unlock()
 	return nil
 }
@@ -259,7 +270,18 @@ func (p *Proxy) Status() Stats {
 	if v := p.lastError.Load(); v != nil {
 		last = *v
 	}
-	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	lastDNS := ""
+	if v := p.lastDNSError.Load(); v != nil { lastDNS = *v }
+	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+}
+// PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
+func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
+func (p *Proxy) RecordTCPFallback() { p.tcpFallbackPackets.Add(1) }
+func (p *Proxy) recordDNSError(e error) {
+	p.errors.Add(1)
+	p.dnsErrors.Add(1)
+	msg := e.Error()
+	p.lastDNSError.Store(&msg)
 }
 func (p *Proxy) ResetRoutes() { p.routes.reset() }
 

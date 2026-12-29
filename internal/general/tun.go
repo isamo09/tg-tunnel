@@ -91,12 +91,18 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.active.Add(1)
 	p.total.Add(1)
 	defer p.active.Add(-1)
+	_, port, _ := net.SplitHostPort(address)
 	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 	remote, e := dial(ctx, network, address)
 	cancel()
 	if e != nil {
 		if r.ctx.Err() == nil {
-			p.recordError(fmt.Errorf("TUN %s dial %s: %w", network, address, e))
+			err := fmt.Errorf("TUN %s dial %s: %w", network, address, e)
+			if port == "53" || port == "853" {
+				p.recordDNSError(err)
+			} else {
+				p.recordError(err)
+			}
 		}
 		return
 	}
@@ -108,7 +114,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	if network == "udp" {
 		p.direct.Add(1)
 		idle := 60 * time.Second
-		if _, port, _ := net.SplitHostPort(address); port == "53" {
+		if port == "53" {
 			idle = 15 * time.Second
 		} else if port == "443" {
 			p.udp443.Add(1)
@@ -135,11 +141,16 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		}
 		go relay(remote, c, func(n int64) { p.up.Add(n) })
 		buf := make([]byte, 65535)
+		replied := false
 		for {
 			remote.SetReadDeadline(time.Now().Add(idle))
 			n, e := remote.Read(buf)
 			if e != nil {
 				break
+			}
+			if !replied {
+				replied = true
+				if port == "443" { p.udp443Replies.Add(1) }
 			}
 			w, e := c.Write(buf[:n])
 			p.down.Add(int64(w))

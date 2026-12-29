@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"io"
 	"net"
 	"net/http"
@@ -233,4 +234,38 @@ func TestPacketRoundTripAndStop(t *testing.T) {
 	if !sess.CloseWithin(2 * time.Second) {
 		t.Fatal("VPN stop blocked with open TCP/UDP flows")
 	}
+}
+
+
+// Verify the opt-in rejection crosses the actual emulated packet device and
+// does not reach the remote UDP dialer.
+func TestPacketPreferTCP(t *testing.T) {
+	rules := general.Defaults()
+	rules.PreferTCP = true
+	p, e := general.New(0, rules)
+	if e != nil { t.Fatal(e) }
+	fds, e := unix.Socketpair(unix.AF_UNIX, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if e != nil { t.Fatal(e) }
+	defer unix.Close(fds[0])
+	defer unix.Close(fds[1])
+	d, e := NewFD(fds[0])
+	if e != nil { t.Fatal(e) }
+	sess, e := New(d,p,1500,nil)
+	if e != nil { t.Fatal(e) }
+	defer sess.CloseWithin(2*time.Second)
+	packet := make([]byte,28)
+	packet[0],packet[8],packet[9]=0x45,64,17
+	binary.BigEndian.PutUint16(packet[2:4],28)
+	copy(packet[12:16],[]byte{10,231,0,2})
+	copy(packet[16:20],[]byte{192,0,2,10})
+	binary.BigEndian.PutUint16(packet[20:22],12345)
+	binary.BigEndian.PutUint16(packet[22:24],443)
+	binary.BigEndian.PutUint16(packet[24:26],8)
+	if _,e=unix.Write(fds[1],packet);e!=nil { t.Fatal(e) }
+	poll:=[]unix.PollFd{{Fd:int32(fds[1]),Events:unix.POLLIN}}
+	if n,e:=unix.Poll(poll,2000);e!=nil||n==0 { t.Fatalf("no TUN reply: %d %v",n,e) }
+	reply:=make([]byte,1280)
+	n,e:=unix.Read(fds[1],reply)
+	if e!=nil||n<28||reply[20]!=3||reply[21]!=3 { t.Fatalf("unexpected TUN reply: %d %v",n,e) }
+	if st:=p.Status();st.TCPFallbackPackets!=1||st.UDP443!=0 { t.Fatalf("unexpected counters: %+v",st) }
 }

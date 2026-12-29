@@ -92,7 +92,7 @@ func TestPresetMigrationOnce(t *testing.T) {
 		t.Fatal(e)
 	}
 	r := m.Status().General.Rules
-	if !r.Matches("github.com") || !r.Matches("en.wikipedia.org") || r.Matches("discord.com") {
+	if !r.Matches("github.com") || !r.Matches("en.wikipedia.org") || !r.Matches("www.speedtest.net") || r.Matches("discord.com") {
 		t.Fatal("incorrect migration")
 	}
 	r.Groups = []string{"YouTube"}
@@ -103,7 +103,7 @@ func TestPresetMigrationOnce(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if m.Status().General.Rules.Matches("github.com") {
+	if m.Status().General.Rules.Matches("github.com") || m.Status().General.Rules.Matches("speedtest.net") {
 		t.Fatal("disabled group re-enabled")
 	}
 }

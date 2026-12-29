@@ -146,5 +146,5 @@ func TestTunnelUDP443Diagnostic(t *testing.T) {
 	got := make([]byte,4)
 	if _, e = io.ReadFull(a,got); e != nil || string(got)!="test" { t.Fatalf("UDP echo: %q %v",got,e) }
 	st := p.Status()
-	if st.UDP443 != 1 || st.Direct != 1 || st.Modified != 0 || st.TLSNames != 0 { t.Fatalf("unexpected stats: %+v",st) }
+	if st.UDP443 != 1 || st.UDP443Replies != 1 || st.Direct != 1 || st.Modified != 0 || st.TLSNames != 0 { t.Fatalf("unexpected stats: %+v",st) }
 }

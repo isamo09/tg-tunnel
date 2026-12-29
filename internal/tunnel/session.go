@@ -49,6 +49,8 @@ func (h handler) HandleUDP(c adapter.UDPConn) {
 
 type Session struct {
 	dev     Device
+	p       *general.Proxy
+	writeMu sync.Mutex
 	ep      *channel.Endpoint
 	stack   *stack.Stack
 	ctx     context.Context
@@ -61,14 +63,14 @@ type Session struct {
 }
 
 func New(dev Device, p *general.Proxy, mtu int, match Match) (*Session, error) {
-	if dev == nil || mtu < 1280 || mtu > 65535 {
+	if dev == nil || p == nil || mtu < 1280 || mtu > 65535 {
 		if dev != nil {
 			dev.Close()
 		}
-		return nil, fmt.Errorf("invalid TUN device/MTU")
+		return nil, fmt.Errorf("invalid TUN device/proxy/MTU")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{dev: dev, ep: channel.New(1024, uint32(mtu), ""), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s := &Session{dev: dev, p: p, ep: channel.New(1024, uint32(mtu), ""), ctx: ctx, cancel: cancel, done: make(chan struct{})}
 	st, err := core.CreateStack(&core.Config{LinkEndpoint: s.ep, TransportHandler: handler{p, match}})
 	if err != nil {
 		cancel()
@@ -115,6 +117,14 @@ func (s *Session) readLoop(mtu int) {
 		default:
 			continue
 		}
+		if s.p.PreferTCP() {
+			if reply := rejectUDP443(data[:n]); reply != nil {
+				s.rx.Add(1)
+				s.p.RecordTCPFallback()
+				if !s.writePacket(reply) { return }
+				continue
+			}
+		}
 		// Copy: the device reuses data on the next packet read.
 		pkt := stack.NewPacketBuffer(stack.PacketBufferOptions{Payload: buffer.MakeWithData(append([]byte(nil), data[:n]...))})
 		s.rx.Add(1)
@@ -131,19 +141,27 @@ func (s *Session) writeLoop() {
 		}
 		v := pkt.ToView()
 		pkt.DecRef()
-		n, e := s.dev.Write(v.AsSlice())
-		size := v.Size()
+		ok := s.writePacket(v.AsSlice())
 		v.Release()
-		if e != nil {
-			s.fail(fmt.Errorf("TUN write: %w", e))
-			return
-		}
-		if n != size {
-			s.fail(fmt.Errorf("TUN short packet write: %d/%d", n, size))
-			return
-		}
-		s.tx.Add(1)
+		if !ok { return }
 	}
+}
+
+// Serialize ordinary forwarded packets and locally generated ICMP.
+func (s *Session) writePacket(packet []byte) bool {
+	s.writeMu.Lock()
+	n, e := s.dev.Write(packet)
+	s.writeMu.Unlock()
+	if e != nil {
+		s.fail(fmt.Errorf("TUN write: %w", e))
+		return false
+	}
+	if n != len(packet) {
+		s.fail(fmt.Errorf("TUN short packet write: %d/%d", n, len(packet)))
+		return false
+	}
+	s.tx.Add(1)
+	return true
 }
 
 // Close first stops the device, then the IP stack. Waiting before closing the
