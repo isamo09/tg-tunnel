@@ -63,3 +63,35 @@ func TestAutoRouteImmediatePeerEOF(t *testing.T) {
 	}
 	if got := r.pick("example.org"); got != "records" { t.Fatal(got) }
 }
+
+func TestTLSProbeLeaseAndCooldown(t *testing.T) {
+	var a autoRoutes
+	now:=time.Now()
+	a.pick("youtube.example")
+	token:=a.claimProbe("youtube.example",now)
+	if token==0 {t.Fatal("first flow denied")}
+	for i:=0;i<100;i++{
+		if a.claimProbe("youtube.example",now)!=0 {t.Fatal("duplicate concurrent probe")}
+	}
+	a.pick("other.example")
+	if a.claimProbe("other.example",now)==0 {t.Fatal("other host blocked")}
+	a.finishProbe("youtube.example",token,true,now)
+	if a.claimProbe("youtube.example",now.Add(7*time.Second))!=0 {t.Fatal("cooldown ignored")}
+	token2:=a.claimProbe("youtube.example",now.Add(9*time.Second))
+	if token2==0||token2==token {t.Fatal("new probe not granted")}
+	a.finishProbe("youtube.example",token,true,now)
+	if a.claimProbe("youtube.example",now.Add(10*time.Second))!=0 {t.Fatal("stale lease released active probe")}
+	a.finishProbe("youtube.example",token2,false,now.Add(10*time.Second))
+	if a.claimProbe("youtube.example",now.Add(10*time.Second))==0 {t.Fatal("success should not impose cooldown")}
+}
+
+func TestTLSProbeGlobalLimit(t *testing.T) {
+	var a autoRoutes
+	now:=time.Now()
+	for i:=0;i<13;i++ {
+		host:=string(rune('a'+i))
+		a.pick(host)
+		token:=a.claimProbe(host,now)
+		if (i<12)!=(token!=0) {t.Fatalf("unexpected probe %d: %d",i,token)}
+	}
+}

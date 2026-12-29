@@ -16,6 +16,8 @@ var techniques = []string{"direct", "records", "split", "records+split"}
 type routeHistory struct {
 	choice, failures int
 	changed          time.Time
+	probeToken uint64
+	probeUntil, probeCooldown time.Time
 }
 type autoRoutes struct {
 	mu                            sync.Mutex
@@ -23,6 +25,7 @@ type autoRoutes struct {
 	last                          string
 	switches, successes, failures int64
 	latency                       float64
+	probeSeq uint64
 }
 
 func (a *autoRoutes) pick(host string) string {
@@ -204,4 +207,41 @@ func nextTechnique(choice string) string {
 		if t == choice { return techniques[(i+1)%len(techniques)] }
 	}
 	return techniques[0]
+}
+
+// A burst of requests to the same host should not open one replacement
+// connection per request. Only an elected flow may retry its ClientHello.
+// Other flows use the normal relay and the currently selected technique.
+func (a *autoRoutes) claimProbe(host string, now time.Time) uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h, ok := a.hosts[host]
+	if !ok || now.Before(h.probeUntil) || now.Before(h.probeCooldown) { return 0 }
+	active := 0
+	for _, entry := range a.hosts {
+		if now.Before(entry.probeUntil) { active++ }
+	}
+	if active >= 12 { return 0 }
+	a.probeSeq++
+	h.probeToken = a.probeSeq
+	h.probeUntil = now.Add(20*time.Second)
+	a.hosts[host] = h
+	return h.probeToken
+}
+
+func (a *autoRoutes) finishProbe(host string, token uint64, failed bool, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h, ok := a.hosts[host]
+	if !ok || token == 0 || h.probeToken != token { return }
+	h.probeToken = 0
+	h.probeUntil = time.Time{}
+	if failed { h.probeCooldown = now.Add(8*time.Second) }
+	a.hosts[host] = h
+}
+
+func (p *tlsProbe) failedBeforeResponse() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.began.IsZero() && !p.seen && p.remoteEnded {return p.host};return ""
 }

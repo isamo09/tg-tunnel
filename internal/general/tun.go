@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -61,6 +62,23 @@ func serverName(b []byte) string {
 	}
 	return ""
 }
+// After an unsuccessful TCP dial the client's first record is usually already
+// queued. A short bounded read identifies the failed HTTPS destination without
+// doing reverse DNS or changing the destination address.
+func failedDialName(c net.Conn) string {
+	_ = c.SetReadDeadline(time.Now().Add(150*time.Millisecond))
+	defer c.SetReadDeadline(time.Time{})
+	b := bufio.NewReaderSize(c,16389)
+	h,err := b.Peek(5)
+	if err!=nil || h[0]!=22 || h[1]!=3 {return ""}
+	n:=int(binary.BigEndian.Uint16(h[3:5]))
+	if n<8 || n>16384 {return ""}
+	hello,err:=b.Peek(n+5)
+	if err!=nil {return ""}
+	name:=strings.ToLower(serverName(hello))
+	if !validDomain(name){return ""}
+	return name
+}
 func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.mu.Lock()
 	r := p.run
@@ -102,7 +120,15 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			err := fmt.Errorf("TUN %s dial %s: %w", network, address, e)
 			if network == "tcp" {
 				var ne net.Error
-				if errors.As(e,&ne) && ne.Timeout() { p.tcpDialTimeouts.Add(1); err = fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)", err) }
+				if errors.As(e,&ne) && ne.Timeout() {
+					p.tcpDialTimeouts.Add(1)
+					if port=="443" {
+						if name:=failedDialName(c); name!="" {err=fmt.Errorf("%s: %w",name,err)}
+					}
+					err = fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)", err)
+					msg:=err.Error()
+					p.lastTCPTimeout.Store(&msg)
+				}
 			}
 			if port == "53" || port == "853" {
 				p.recordDNSError(err)
@@ -151,6 +177,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 			n, err := io.Copy(activityWriter{c,activity}, probe)
 			p.down.Add(n)
+			if failedHost := probe.failedBeforeResponse(); failedHost!="" && r.ctx.Err()==nil {
+				if err==nil {err=io.EOF}
+				p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %v",failedHost,err))
+			}
 			if err!=nil {closeBoth();return}
 			if w, ok := c.(interface{ CloseWrite() error }); ok {
 				_ = w.CloseWrite()
@@ -209,19 +239,25 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			if size >= 8 && size <= 16384 && b.Buffered() >= size+5 {
 				hello,_ := b.Peek(size+5)
 				if singleClientHello(hello) {
+					p.routes.pick(host)
+					token:=p.routes.claimProbe(host,time.Now())
+					if token==0 {
+						p.tlsRetrySuppressed.Add(1)
+					} else {
 					// No other TLS record, early data, or HTTP bytes are sent
 					// until a response arrives. Only this initial handshake
 					// record may be repeated on a fresh upstream socket.
 					record := append([]byte(nil),hello...)
 					_,_ = b.Discard(len(record))
 					var err error
-					remote,prefix,err = p.retryHello(r,remote,dial,address,host,record)
+					remote,prefix,err = p.retryHello(r,remote,dial,address,host,record,token)
 					if err!=nil {
-						if r.ctx.Err()==nil {p.recordError(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
+						if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
 						return
 					}
 					handled = true
 					activity.touch()
+					}
 				}
 			}
 		}

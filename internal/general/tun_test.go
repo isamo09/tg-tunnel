@@ -212,3 +212,11 @@ func TestSingleClientHello(t *testing.T){
 	h[8]=3
 	if singleClientHello(h){t.Fatal("accepted partial handshake")}
 }
+
+func TestFailedTCPDialName(t *testing.T) {
+	a,b:=net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go tls.Client(a,&tls.Config{ServerName:"www.youtube.com"}).Handshake()
+	if name:=failedDialName(b);name!="www.youtube.com"{t.Fatalf("unexpected name: %q",name)}
+}

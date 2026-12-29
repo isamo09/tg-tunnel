@@ -21,7 +21,9 @@ func singleClientHello(b []byte) bool {
 
 // retryHello owns at most one new upstream socket. Stop once ANY server byte
 // is received (even a TLS alert); never replay after the peer has responded.
-func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, host string, record []byte) (net.Conn, []byte,error) {
+func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, host string, record []byte, token uint64) (net.Conn, []byte,error) {
+	failed := false
+	defer func(){p.routes.finishProbe(host,token,failed,time.Now())}()
 	choice := p.routes.pick(host)
 	attempt := func(c net.Conn, technique string, timeout time.Duration) ([]byte,error,time.Duration) {
 		began:=time.Now()
@@ -42,6 +44,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, hos
 		return remote,prefix,nil
 	}
 	if r.ctx.Err()!=nil {return remote,nil,r.ctx.Err()}
+	failed = true
 	p.routes.report(host,choice,false,time.Now())
 	if err==nil {err=io.ErrUnexpectedEOF}
 	oldErr:=err
