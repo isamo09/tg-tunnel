@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+ "github.com/isamo09/tg-tunnel/internal/core"
 	"io"
 	"net"
 	"strings"
@@ -132,7 +133,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 		}
 	}
-	blocked:=network=="tcp" && r.dialBackoff.blocked(address,time.Now())
+	blocked:=false
+ releaseProbe:=func(){}
+ if network=="tcp" {var allowed bool;allowed,releaseProbe=r.dialBackoff.begin(address,time.Now());blocked=!allowed}
+ defer func(){releaseProbe()}()
 	var remote net.Conn
 	var e error
 	if !blocked {
@@ -169,7 +173,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					if port=="443" {
 						if failedHost!="" {err=fmt.Errorf("%s: %w",failedHost,err)}
 					}
-					err = fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)", err)
+					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
+     if (contains(rules.Groups,"Telegram")||force) && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
 					msg:=err.Error()
 					p.lastTCPTimeout.Store(&msg)
 				}
@@ -183,6 +188,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		return
 	}
 	if network=="tcp" && !recovered {r.dialBackoff.success(address)}
+ releaseProbe()
+ releaseProbe=func(){}
 	defer func() { remote.Close(); r.remove(remote) }()
 	if !r.add(remote) {
 		return

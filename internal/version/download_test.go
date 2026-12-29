@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+ "path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,14 +16,16 @@ import (
 
 func TestDownloadIntegrity(t *testing.T) {
 	data := []byte("test payload")
-	var good atomic.Bool
+	var requests atomic.Int64
+ var good atomic.Bool
 	good.Store(true)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/SHA256SUMS.txt" {
 			fmt.Fprintf(w, "%x  app\n", sha256.Sum256(data))
 			return
 		}
-		if good.Load() {
+		requests.Add(1)
+ if good.Load() {
 			w.Write(data)
 		} else {
 			w.Write([]byte("corrupt"))
@@ -40,11 +43,18 @@ func TestDownloadIntegrity(t *testing.T) {
 	}
 	os.Remove(p)
 	good.Store(false)
-	if _, e = download(context.Background(), s.Client(), s.URL+"/", "app", dir); e == nil {
+ // Cancel/consume stage: the verified asset remains available.
+ p,e=download(context.Background(),s.Client(),s.URL+"/","app",dir)
+ if e!=nil||requests.Load()!=1{t.Fatalf("cache was not reused: %v, requests=%d",e,requests.Load())}
+ os.Remove(p)
+ // A tampered cache is never accepted; invalid network response also fails.
+ cached:=filepath.Join(dir,".lannet-update-cache",fmt.Sprintf("%x.asset",sha256.Sum256(data)))
+ if e=os.WriteFile(cached,[]byte("tampered"),0600);e!=nil{t.Fatal(e)}
+ if _, e = download(context.Background(), s.Client(), s.URL+"/", "app", dir); e == nil {
 		t.Fatal("corruption accepted")
 	}
 	files, _ := os.ReadDir(dir)
-	if len(files) != 0 {
+	if len(files) != 1 || files[0].Name()!=".lannet-update-cache" {
 		t.Fatal("staged file leaked")
 	}
 }

@@ -23,3 +23,14 @@ func TestEndpointBackoff(t *testing.T){
 	b.timeout(addr,now.Add(50*time.Second))
 	if b.blocked(addr,now.Add(50*time.Second)){t.Fatal("history not cleared")}
 }
+
+func TestSingleRetryAfterTimeout(t *testing.T){
+ var b endpointBackoff
+ now:=time.Now();address:="192.0.2.1:80"
+ b.timeout(address,now)
+ ok,done:=b.begin(address,now);if !ok{t.Fatal("first retry denied")}
+ if ok,_:=b.begin(address,now);ok{t.Fatal("concurrent retry allowed")}
+ if ok,_:=b.begin("192.0.2.2:80",now);!ok{t.Fatal("different address blocked")}
+ done()
+ ok,done=b.begin(address,now);if !ok{t.Fatal("retry not released")};done()
+}

@@ -45,6 +45,9 @@ try{
  const before=await evalJS("document.querySelector('.hero').getBoundingClientRect().height");
  await evalJS("document.getElementById('menu-button').click();document.getElementById('debug-toggle').click()");
  assert.equal(await evalJS("document.getElementById('diagnostics').hidden"),false);
+ assert.equal(await evalJS("!!document.getElementById('copy-errors')"),true);
+ assert.match(await evalJS("fetch('api/error-journal',{method:'POST',headers:{'X-Tunnel-Control':'1'}}).then(r=>r.json()).then(s=>s.journal)"),/MTProto:[\s\S]*VPN:/);
+
  await evalJS("document.getElementById('diagnostics').open=true;document.getElementById('strategies').open=true");
  assert.equal(await evalJS("document.querySelector('.hero').getBoundingClientRect().height"),before,'hero stretched by debug accordion');
  await evalJS("document.getElementById('open-routes').click();document.querySelector('[data-route=IPv4]').click()");

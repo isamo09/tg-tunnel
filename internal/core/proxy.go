@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/gorilla/websocket"
 	"github.com/isamo09/tg-tunnel/internal/loopback"
+ "github.com/isamo09/tg-tunnel/internal/errorjournal"
 	"io"
 	"net"
 	"net/url"
@@ -55,6 +56,7 @@ type wire interface {
 type connector func(context.Context, route) (wire, string, error)
 
 type Proxy struct {
+ journal errorjournal.Journal
 	lifecycle                               sync.Mutex
 	cfg                                     Config
 	secret                                  []byte
@@ -200,7 +202,9 @@ func (p *Proxy) Reconnect() {
 	}
 }
 func (p *Proxy) ResetStrategies() { p.selectRoute.reset() }
+func (p *Proxy) ErrorJournal() string { return p.journal.Text() }
 func (p *Proxy) record(e error) {
+ p.journal.Add("MTProto",e.Error())
 	p.fail.Add(1)
 	p.errMu.Lock()
 	p.lastError = e.Error()
@@ -361,6 +365,7 @@ func (p *Proxy) relay(ctx context.Context,c net.Conn,source io.Reader,r route,in
 		p.interrupted.Add(1)
 		p.errMu.Lock()
 		p.lastInterrupt = fmt.Sprintf("DC%d: %v", r.dc, e)
+ p.journal.Add("MTProto interruption",p.lastInterrupt)
 		p.errMu.Unlock()
 		return nil
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/isamo09/tg-tunnel/internal/netpath"
 	"github.com/isamo09/tg-tunnel/internal/core"
+ "github.com/isamo09/tg-tunnel/internal/errorjournal"
 	"io"
 	"net"
 	"net/http"
@@ -215,6 +216,7 @@ type Stats struct {
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
+ journal errorjournal.Journal
 	telegram *core.Proxy
 	telegramFailed, httpsRecovered atomic.Int64
 	routes                                                      autoRoutes
@@ -302,7 +304,9 @@ func (p *Proxy) Status() Stats {
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
 func (p *Proxy) RecordTCPFallback() { p.tcpFallbackPackets.Add(1) }
+func (p *Proxy) ErrorJournal() string { return p.journal.Text()+"\nTelegram WSS:\n"+p.telegram.ErrorJournal() }
 func (p *Proxy) recordDNSError(e error) {
+ p.journal.Add("VPN DNS",e.Error())
 	p.errors.Add(1)
 	p.dnsErrors.Add(1)
 	msg := e.Error()
@@ -320,6 +324,7 @@ func (p *Proxy) recordError(e error) {
 	p.errors.Add(1)
 	if e != nil {
 		msg := e.Error()
+ p.journal.Add("VPN",msg)
 		p.lastError.Store(&msg)
 	}
 }

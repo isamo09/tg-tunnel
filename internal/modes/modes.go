@@ -200,6 +200,7 @@ func (m *Manager) statusLocked() Status {
 	}
 	return s
 }
+func (m *Manager) ErrorJournal() string { return "MTProto:\n"+m.TG.ErrorJournal()+"\nVPN:\n"+m.General.ErrorJournal() }
 func (m *Manager) Status() Status     { m.mu.Lock(); defer m.mu.Unlock(); return m.statusLocked() }
 func (m *Manager) Start() error       { m.mu.Lock(); defer m.mu.Unlock(); return m.startLocked() }
 func (m *Manager) startLocked() error { return m.startModeLocked(m.cfg.Mode) }

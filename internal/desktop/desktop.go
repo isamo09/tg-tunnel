@@ -262,17 +262,28 @@ func (a *App) install(channel string) {
 }
 
 // StartChecks is called after the native window is ready. The panel independently
-// checks on opening; auto install is opt-in and runs no more than every 30 min.
+// checks on opening; auto prefetch is opt-in, installation always needs approval.
 func (a *App) StartChecks() {
 	go func() {
 		t := time.NewTicker(30 * time.Minute)
 		defer t.Stop()
+  var prefetched string
 		for {
 			s := a.State()
 			r, e := version.CheckChannel(a.ctx, s.Channel)
-			if e == nil && s.Auto && r.Available && r.Asset != "" {
-				_ = a.Install(s.Channel)
-			}
+			if e == nil && s.Auto && r.Available && r.Asset != "" && prefetched!=r.Latest {
+    a.mu.Lock()
+    can:=!a.busy
+    if can {a.busy=true;a.message="Подготовка обновления…"}
+    a.mu.Unlock()
+    if can {
+     staged,err:=selfupdate.Prepare(a.ctx,r,func(n,total int64){a.mu.Lock();a.message=version.ProgressText(n,total);a.mu.Unlock()})
+     if err==nil {os.Remove(staged);prefetched=r.Latest}
+     a.mu.Lock();a.busy=false
+     if err==nil {a.message="Обновление "+r.Latest+" скачано. Установите его по запросу."} else {a.message="Обновление: "+err.Error()}
+     a.mu.Unlock()
+    }
+   }
 			select {
 			case <-a.ctx.Done():
 				return

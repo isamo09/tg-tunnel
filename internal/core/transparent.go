@@ -73,3 +73,13 @@ func (p *Proxy) TryTransparent(ctx context.Context,c net.Conn,b *bufio.Reader,ad
 	defer p.active.Add(-1)
 	return true,p.relay(ctx,c,b,r,in,out)
 }
+
+// UnknownTelegramDC recognizes the registered Telegram network without
+// assigning an unverified address to a DC. Do not use this for routing.
+func UnknownTelegramDC(address string) bool {
+ if _,ok:=directRoute(address);ok{return false}
+ host,port,e:=net.SplitHostPort(address)
+ if e!=nil||(port!="80"&&port!="443"&&port!="5222"){return false}
+ ip,e:=netip.ParseAddr(host);if e!=nil{return false}
+ return netip.MustParsePrefix("149.154.164.0/22").Contains(ip.Unmap())
+}

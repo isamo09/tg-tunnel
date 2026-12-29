@@ -100,6 +100,11 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, prefix)
+ if path=="api/error-journal" {
+ if r.Method!="POST" || r.Header.Get("X-Tunnel-Control")!="1" {http.Error(w,"Forbidden",403);return}
+ if desktop!=nil && !desktop.State().Debug {http.Error(w,"Debug disabled",403);return}
+ w.Header().Set("Content-Type","application/json");json.NewEncoder(w).Encode(map[string]string{"journal":m.ErrorJournal()});return
+ }
 		if path == "api/desktop" {
 			if desktop == nil {
 				http.NotFound(w, r)

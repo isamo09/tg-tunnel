@@ -11,6 +11,7 @@ import (
 type endpointBackoff struct {
 	mu sync.Mutex
 	entries map[string]endpointFailure
+ probing map[string]bool
 }
 type endpointFailure struct {
 	count int
@@ -42,4 +43,17 @@ func (b *endpointBackoff) success(address string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.entries,address)
+}
+
+// begin permits only one live retry for an endpoint that has already timed
+// out. Healthy endpoints have no artificial concurrency limit.
+func (b *endpointBackoff) begin(address string,now time.Time)(bool,func()){
+ b.mu.Lock()
+ defer b.mu.Unlock()
+ e:=b.entries[address]
+ if now.Before(e.until)||b.probing[address]{return false,func(){}}
+ if e.count==0||now.Sub(e.last)>30*time.Second{return true,func(){}}
+ if b.probing==nil{b.probing=make(map[string]bool)}
+ b.probing[address]=true
+ return true,func(){b.mu.Lock();delete(b.probing,address);b.mu.Unlock()}
 }

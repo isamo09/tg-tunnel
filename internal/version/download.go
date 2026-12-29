@@ -96,6 +96,15 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	if e != nil {
 		return "", e
 	}
+ // The cache is keyed by the release's authenticated checksum, not its name.
+ // Copy and rehash into a separate staged file: installers may consume that file.
+ cacheDir:=filepath.Join(dir,".lannet-update-cache")
+ if e:=os.MkdirAll(cacheDir,0700);e!=nil{return "",e}
+ cached:=filepath.Join(cacheDir,want+".asset")
+ if path,e:=stageCached(cached,dir,want);e==nil {
+  if len(progress)>0 && progress[0]!=nil {if info,e:=os.Stat(path);e==nil{progress[0](info.Size(),info.Size())}}
+  return path,nil
+ }
 	body, e := get(ctx, c, base+name)
 	if e != nil {
 		return "", e
@@ -141,8 +150,10 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	if e = f.Close(); e != nil {
 		return "", e
 	}
-	ok = true
-	return path, nil
+ // Store only a completely verified asset. A separate stage is returned.
+ if e=saveCache(path,cached);e!=nil{return "",e}
+ ok = true
+ return path,nil
 }
 
 // Progress counts bytes transferred, not verification or installation.
@@ -167,4 +178,33 @@ func ProgressText(n, total int64) string {
 		return fmt.Sprintf("Загрузка: %.1f / %.1f МиБ (%d%%)", float64(n)/1048576, float64(total)/1048576, n*100/total)
 	}
 	return fmt.Sprintf("Загрузка: %.1f МиБ", float64(n)/1048576)
+}
+
+// stageCached never trusts a cached file without checking its digest and size.
+func stageCached(cached,dir,want string)(string,error){
+ src,e:=os.Open(cached);if e!=nil{return "",e};defer src.Close()
+ f,e:=os.CreateTemp(dir,".tg-update-*");if e!=nil{return "",e}
+ path:=f.Name();ok:=false
+ defer func(){f.Close();if !ok{os.Remove(path)}}()
+ h:=sha256.New()
+ n,e:=io.Copy(io.MultiWriter(f,h),io.LimitReader(src,maxAsset+1))
+ if e!=nil{return "",e}
+ if n==0||n>maxAsset||hex.EncodeToString(h.Sum(nil))!=want{return "",fmt.Errorf("cached asset SHA256 mismatch")}
+ if e=f.Close();e!=nil{return "",e}
+ ok=true;return path,nil
+}
+func saveCache(staged,cached string) error {
+ src,e:=os.Open(staged);if e!=nil{return e};defer src.Close()
+ f,e:=os.CreateTemp(filepath.Dir(cached),".partial-*");if e!=nil{return e}
+ defer os.Remove(f.Name());defer f.Close()
+ if _,e=io.Copy(f,src);e!=nil{return e}
+ if e=f.Sync();e!=nil{return e}
+ if e=f.Close();e!=nil{return e}
+ // Windows cannot always rename over an existing file. Replace only a cache
+ // entry with the same digest key; no installation files are affected.
+ if e=os.Rename(f.Name(),cached);e!=nil {
+  if e=os.Remove(cached);e!=nil&&!os.IsNotExist(e){return e}
+  return os.Rename(f.Name(),cached)
+ }
+ return nil
 }
