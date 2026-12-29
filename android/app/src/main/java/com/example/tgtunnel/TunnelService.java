@@ -102,23 +102,38 @@ public final class TunnelService extends VpnService {
         for(byte b:random)builder.append(String.format(java.util.Locale.ROOT,"%02x",b&0xff));
         String value=builder.toString();prefs.edit().putString("secret",value).commit();return value;
     }
+    // Android rejects loopback destinations even in Builder.excludeRoute().
+    // Cover IPv4 except 127/8 using aligned positive CIDRs on every API level.
+    // IPv6 loopback is routed by the kernel's local table, not by the VPN.
+    private static final String[] VPN_ROUTES={
+        "128.0.0.0/1","0.0.0.0/2","64.0.0.0/3","96.0.0.0/4",
+        "112.0.0.0/5","120.0.0.0/6","124.0.0.0/7","126.0.0.0/8","::/0"
+    };
     private void openVPN() throws Exception {
-        Builder builder=new Builder().setSession("TG Tunnel").setMtu(1500)
+        String stage="настройка адресов TUN";
+        try {
+        Builder builder=new Builder().setSession("TG Tunnel · VPN тоннель").setMtu(1500)
             .addAddress("10.231.0.2",30)
-            .addAddress("fd82:7467:7475::2",64).addRoute("::",0)
+            .addAddress("fd82:7467:7475::2",64)
             .addDisallowedApplication(getPackageName());
-        if(Build.VERSION.SDK_INT>=33){builder.addRoute("0.0.0.0",0);builder.excludeRoute(new IpPrefix(InetAddress.getByName("127.0.0.0"),8));builder.excludeRoute(new IpPrefix(InetAddress.getByName("::1"),128));}
-        else{String[] blocks={"128.0.0.0/1","0.0.0.0/2","64.0.0.0/3","96.0.0.0/4","112.0.0.0/5","120.0.0.0/6","124.0.0.0/7","126.0.0.0/8"};for(String block:blocks){String[] part=block.split("/");builder.addRoute(part[0],Integer.parseInt(part[1]));}}
+        for(String block:VPN_ROUTES){
+            stage="маршрут "+block;
+            String[] part=block.split("/");
+            builder.addRoute(part[0],Integer.parseInt(part[1]));
+        }
+        stage="настройка DNS";
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         LinkProperties properties=null;
         try{Network active=cm.getActiveNetwork();properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean dns=false;
         if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if(ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
         if(!dns){builder.addDnsServer("1.1.1.1");builder.addDnsServer("9.9.9.9");}
+        stage="создание интерфейса TUN";
         Mobile.setSocketProtector(fd->protect((int)fd));
         tun=builder.establish();
         if(tun==null)throw new IllegalStateException("Android не создал VPN");
-        try{Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{
+        stage="запуск Go-ядра";
+        Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{
             if(Build.VERSION.SDK_INT<29)return false;
             Set<String> selected=getSharedPreferences("tunnel",MODE_PRIVATE).getStringSet("apps",Collections.emptySet());
             if(selected.isEmpty())return false;
@@ -128,7 +143,12 @@ public final class TunnelService extends VpnService {
                 if(packages!=null)for(String pkg:packages)if(selected.contains(pkg))return true;
             }catch(Exception ignored){}
             return false;
-        });vpnReady=true;}catch(Exception e){closeVPN();throw e;}
+        });vpnReady=true;
+        }catch(Exception e){
+            android.util.Log.e("TG Tunnel","VPN startup failed: "+stage,e);
+            closeVPN();
+            throw new IllegalStateException("VPN тоннель — "+stage+": "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()),e);
+        }
     }
     private void closeVPN(){
         vpnReady=false;Mobile.stopVPN();Mobile.setSocketProtector(null);

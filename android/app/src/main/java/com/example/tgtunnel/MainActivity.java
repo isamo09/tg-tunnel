@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
         if(active||!TunnelService.startupError.isEmpty()||SystemClock.elapsedRealtime()-startedAt>15000)starting=false;
         boolean tg=TunnelService.telegramRunning(),vpn=TunnelService.vpnReady;
         status.setText(!TunnelService.startupError.isEmpty()?TunnelService.startupError:starting?"◌  Запуск…":(tg?"● TG":"○ TG")+"    "+(vpn?"● VPN":"○ VPN"));
-        boolean general=isGeneral();status.setTextColor(active?(general?0xffd1b3f6:ACCENT):MUTED);serviceButton.setText(active?"Выйти из службы":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting&&!TunnelService.stopping);emptyButton.setText(starting?"Запуск…":general?"Запустить VPN":"Запустить прокси");
+        boolean general=isGeneral();status.setTextColor(active?(general?0xffd1b3f6:ACCENT):MUTED);serviceButton.setText(active?"Выйти из службы":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting&&!TunnelService.stopping);emptyButton.setText(starting?"Запуск…":general?"Запустить VPN тоннель":"Запустить прокси");
         String progress=Mobile.updateProgress();if(!progress.isEmpty()){updateInfo.setText(progress);webUpdateStatus=progress;}
         if(visible&&!busy&&SystemClock.elapsedRealtime()-lastCheck>30*60*1000L)check(false);
         handler.postDelayed(this,750);
@@ -71,9 +71,9 @@ public final class MainActivity extends Activity {
     private void paintMode(){
         boolean g=isGeneral();int color=g?PURPLE:ACCENT;
         modeButton.setText("TG Tunnel  ⌄");modeButton.setTextColor(TEXT);
-        emptyTitle.setText(g?"Общий VPN":"Подключение Telegram");
-        emptyDesc.setText(g?"Системный VPN направляет трафик через TG Tunnel. Настройте сервисы и приложения перед запуском.":"Запустите локальный прокси. Панель подключения и статистика появятся здесь.");
-        emptyButton.setText(g?"Запустить VPN":"Запустить прокси");emptyButton.setTextColor(g?PURPLE_INK:INK);emptyButton.setBackground(shape(color,0,12));
+        emptyTitle.setText(g?"VPN тоннель":"Подключение Telegram");
+        emptyDesc.setText(g?"VPN тоннель направляет трафик через TG Tunnel. Настройте сервисы и приложения перед запуском.":"Запустите локальный прокси. Панель подключения и статистика появятся здесь.");
+        emptyButton.setText(g?"Запустить VPN тоннель":"Запустить прокси");emptyButton.setTextColor(g?PURPLE_INK:INK);emptyButton.setBackground(shape(color,0,12));
         serviceButton.setTextColor(g?PURPLE_INK:INK);serviceButton.setBackground(shape(color,0,12));
         rulesButton.setVisibility(g?View.VISIBLE:View.GONE);
     }
@@ -92,7 +92,7 @@ public final class MainActivity extends Activity {
             boolean g=mode.equals("general");boolean selected=mode.equals(modePrefs.getString("mode",""));
             LinearLayout tile=new LinearLayout(this);tile.setOrientation(1);tile.setPadding(dp(15),dp(15),dp(15),dp(15));tile.setBackground(shape(g?0xff30243f:0xff1d352e,selected?(g?PURPLE:ACCENT):LINE,14));
             LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
-            TextView label=text(g?"Общий VPN":"TG прокси",18,g?PURPLE:ACCENT,true);top.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            TextView label=text(g?"VPN тоннель":"TG прокси",18,g?PURPLE:ACCENT,true);top.addView(label,new LinearLayout.LayoutParams(0,-2,1));
             if(selected){TextView tag=text("✓  Выбран",12,g?PURPLE:ACCENT,true);tag.setPadding(dp(9),dp(5),dp(9),dp(5));tag.setBackground(shape(g?0xff443158:0xff28463b,0,9));top.addView(tag);}
             tile.addView(top);
             boolean running=g?TunnelService.vpnReady:TunnelService.telegramRunning();
@@ -244,7 +244,7 @@ public final class MainActivity extends Activity {
         LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);
         titleRow.addView(text("Параметры",22,TEXT,true),new LinearLayout.LayoutParams(0,-2,1));
         TextView close=button("×",false);close.setContentDescription("Закрыть");titleRow.addView(close,lp(dp(44),dp(44)));close.setOnClickListener(v->dialog.dismiss());c.addView(titleRow);
-        TextView currentMode=text(isGeneral()?"Общий VPN":"TG прокси",13,isGeneral()?PURPLE:ACCENT,true);currentMode.setPadding(0,dp(5),0,dp(8));c.addView(currentMode);
+        TextView currentMode=text(isGeneral()?"VPN тоннель":"TG прокси",13,isGeneral()?PURPLE:ACCENT,true);currentMode.setPadding(0,dp(5),0,dp(8));c.addView(currentMode);
         LinearLayout keepRow=settingsRow("Не отключать TG прокси","Сохранять Telegram в фоне при смене режима");
         Switch keep=settingsSwitch(Mobile.keepTelegram(profile()));keepRow.addView(keep);addSettingsRow(c,keepRow);keepRow.setOnClickListener(v->keep.toggle());
         keep.setOnCheckedChangeListener((b,on)->{try{Mobile.setKeepTelegram(profile(),on);}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});

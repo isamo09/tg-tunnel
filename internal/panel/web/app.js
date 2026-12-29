@@ -71,8 +71,8 @@ function setProxyMode(mode){
  $('native-rules').hidden=!general||!native()?.openRules;
  if(native()?.openRules){$('first-mode').hidden=true;$('general-setup').hidden=true;$('vpn-description').hidden=!general;}
  $('open-routes').hidden=general||!mode;
- $('mode-subtitle').textContent=general?(native()?.openRules?'Системный VPN':'Общий HTTP/HTTPS прокси'):'Локальный MTProto · WSS';
- $('footer-mode').textContent=general?(native()?.openRules?'Системный VPN · TCP/UDP · TLS по правилам':'HTTP/HTTPS · локальный прокси, не VPN'):'Локальный MTProto · не VPN';
+ $('mode-subtitle').textContent=general?(native()?.openRules?'VPN тоннель':'Общий HTTP/HTTPS прокси'):'Локальный MTProto · WSS';
+ $('footer-mode').textContent=general?(native()?.openRules?'VPN тоннель · TCP/UDP · TLS по правилам':'HTTP/HTTPS · локальный прокси, не VPN'):'Локальный MTProto · не VPN';
  $('connections-label').textContent=general?'Обработка / напрямую':'WSS / TCP';
  document.querySelectorAll('[data-proxy-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.proxyMode===mode)));
  setDebug(debug);
@@ -80,11 +80,11 @@ function setProxyMode(mode){
 }
 function renderGeneral(s){
  const g=s.general||{},vpn=!!native()?.openRules;
- $('state').textContent=vpn?(running?'VPN запущен':'VPN остановлен'):(running?'Общий прокси запущен':'Общий прокси остановлен');
+ $('state').textContent=vpn?(running?'VPN тоннель запущен':'VPN тоннель остановлен'):(running?'Общий прокси запущен':'Общий прокси остановлен');
  $('dot').classList.toggle('on',running);$('ring').classList.toggle('on',running);$('toggle').disabled=busy||modeBusy;
- $('toggle').setAttribute('aria-label',running?'Остановить общий прокси':'Запустить общий прокси');
+ $('toggle').setAttribute('aria-label',vpn?(running?'Остановить VPN тоннель':'Запустить VPN тоннель'):(running?'Остановить общий прокси':'Запустить общий прокси'));
  generalAddress='127.0.0.1:'+g.port;appAddress='127.0.0.1:'+g.appPort;
- $('endpoint').textContent=vpn?'Системный VPN':generalAddress;$('general-address').textContent=generalAddress;$('app-address').textContent=appAddress;
+ $('endpoint').textContent=vpn?'VPN тоннель':generalAddress;$('general-address').textContent=generalAddress;$('app-address').textContent=appAddress;
  $('copy-general').disabled=!running;$('copy-app').disabled=!running;
  $('hint').textContent=running?(vpn?'TCP/UDP · правила обработки TLS':'Ожидание HTTP/HTTPS-соединений'):'Нажмите кнопку для запуска';
  $('active').textContent=g.active||0;$('connections').textContent=(g.selected||0)+' / '+(g.direct||0);
