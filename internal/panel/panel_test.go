@@ -165,6 +165,7 @@ func TestGeneralModeAPI(t *testing.T) {
 	call("api/general", `{"groups":["YouTube"],"custom":["*.example.org"],"technique":"records"}`, true, 200)
 	call("api/general", `{"groups":[],"custom":["http://not-a-rule"],"technique":"records"}`, true, 400)
 	call("api/strategy?action=select&mode=IPv4", "", true, 409)
+	call("api/keep-general?enabled=false", "", true, 200)
 	call("api/mode?mode=telegram", "", true, 200)
 	if p.Status().Running || m.Status().General.Running {
 		t.Fatal("wrong lifecycle")

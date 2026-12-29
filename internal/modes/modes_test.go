@@ -19,6 +19,9 @@ func TestSwitchAndPersist(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer m.Stop()
+	if e = m.SetKeepGeneral(false); e != nil {
+		t.Fatal(e)
+	}
 	if m.Status().Mode != "" || m.Status().Running {
 		t.Fatal("started before consent")
 	}
@@ -217,4 +220,52 @@ func TestIndependentModeControls(t *testing.T) {
 	if m.Status().Running {
 		t.Fatal("general did not stop")
 	}
+}
+
+func TestKeepGeneralAndPorts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "profile.json")
+	p, _ := core.New(core.Config{Port: 1443})
+	m, e := New(p, path, "general")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !m.Status().KeepGeneral {
+		t.Fatal("default keep general disabled")
+	}
+	if e = m.Start(); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Select("telegram"); e != nil || !m.Status().General.Running {
+		t.Fatal("general stopped on selection", e)
+	}
+	m.Stop()
+	p, _ = core.New(core.Config{Port: 1443})
+	m, e = New(p, path, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.RestoreGeneral(); e != nil || !m.Status().General.Running {
+		t.Fatal("general intent not restored", e)
+	}
+	if e = m.StopMode("general"); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.RestoreGeneral(); e != nil || m.Status().General.Running {
+		t.Fatal("manual stop not respected", e)
+	}
+	if e = m.SetPorts(Ports{TG: 12345, General: 12345}); e == nil {
+		t.Fatal("duplicate port allowed")
+	}
+	if e = m.SetPorts(Ports{TG: 23456, General: 23457, App: 23458, Panel: 23459}); e != nil {
+		t.Fatal(e)
+	}
+	p, _ = core.New(core.Config{Port: 1443})
+	m, e = New(p, path, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got := m.Ports(0); got.Panel != 23459 || m.TG.Status().Port != 23456 || m.General.Status().Port != 23457 || m.General.Status().AppPort != 23458 {
+		t.Fatalf("ports not restored: %+v", got)
+	}
+	m.Stop()
 }

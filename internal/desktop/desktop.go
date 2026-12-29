@@ -48,18 +48,9 @@ func New(hide, exit func()) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	restoreErr := m.RestoreTelegram()
-	if os.Getenv("TG_TUNNEL_RECOVERY") == "1" {
-		os.Unsetenv("TG_TUNNEL_RECOVERY")
-		if e := func() error {
-			if c.SystemVPN {
-				return nil
-			}
-			return m.RestoreGeneralAfterCrash()
-		}(); e != nil {
-			restoreErr = e
-		}
-	}
+	var restoreErr error
+	recovery := os.Getenv("TG_TUNNEL_RECOVERY") == "1"
+	os.Unsetenv("TG_TUNNEL_RECOVERY")
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{Proxy: p, Modes: m, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
 	if c.SystemVPN {
@@ -68,6 +59,13 @@ func New(hide, exit func()) (*App, error) {
 			m.Stop()
 			return nil, e
 		}
+	}
+	// Restore only on explicit saved intent; do not recreate system routes after a crash.
+	if !recovery || !c.SystemVPN {
+		restoreErr = m.RestoreGeneral()
+	}
+	if e := m.RestoreTelegram(); e != nil {
+		restoreErr = e
 	}
 	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, SystemVPN: a.SetSystemVPN, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
 	if e != nil {
@@ -103,6 +101,8 @@ func (a *App) startVPN() error {
 	a.vpnMu.Lock()
 	a.vpn = s
 	a.vpnMu.Unlock()
+	// Existing outbound connections predate interface binding; reconnect once.
+	a.Proxy.Reconnect()
 	return nil
 }
 func (a *App) stopVPN() {

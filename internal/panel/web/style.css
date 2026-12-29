@@ -26,3 +26,18 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .native-shell main>header{display:none!important}.native-shell main{padding-top:8px}.native-shell .settings-menu{display:none!important}
 
 .mode-live{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:3px}.mode-live.live{color:var(--accent)}#last-checked:empty{display:none}
+
+/* A subtle transition preserves layout and the visual emphasis of each mode. */
+.dashboard.mode-enter{animation:mode-in .26s cubic-bezier(.2,.65,.25,1)}
+@keyframes mode-in{from{opacity:.45;transform:translateY(7px)}to{opacity:1;transform:translateY(0)}}
+.ring{position:relative;transition:background .25s,border-color .25s,box-shadow .25s}
+.ring.pending{border-color:var(--accent);box-shadow:0 0 32px color-mix(in srgb,var(--accent) 18%,transparent)}
+.ring.pending:after{content:"";position:absolute;inset:-5px;border:2px solid transparent;border-top-color:var(--accent);border-right-color:var(--accent);border-radius:50%;pointer-events:none;animation:ring-spin .9s linear infinite}
+.ring.pending button{opacity:.75;animation:power-pulse 1.2s ease-in-out infinite}
+@keyframes ring-spin{to{transform:rotate(360deg)}}
+@keyframes power-pulse{50%{opacity:.4}}
+.port-grid{display:grid;grid-template-columns:1fr minmax(85px,120px);align-items:center;gap:9px;margin:16px 0}
+.port-grid label{font-size:14px;color:var(--muted)}
+.port-grid input{width:100%;background:#101722;color:#ebeff6;padding:10px;border:1px solid var(--line);border-radius:9px;user-select:text;-webkit-user-select:text;font:inherit}
+#background-vpn{color:var(--accent);margin-bottom:10px;font-size:12px}
+@media(prefers-reduced-motion:reduce){.dashboard.mode-enter,.ring.pending:after,.ring.pending button{animation:none!important}}

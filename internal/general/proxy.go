@@ -45,14 +45,14 @@ type Rules struct {
 }
 
 func Defaults() Rules {
-	r := Rules{Technique: "records", Custom: []string{}}
+	r := Rules{Technique: "auto", Custom: []string{}}
 	for _, g := range Presets {
 		r.Groups = append(r.Groups, g.Name)
 	}
 	return r
 }
 func Normalize(r Rules) (Rules, error) {
-	if r.Technique != "records" && r.Technique != "split" && r.Technique != "direct" {
+	if r.Technique != "records" && r.Technique != "split" && r.Technique != "direct" && r.Technique != "auto" && r.Technique != "records+split" {
 		return r, fmt.Errorf("unknown technique")
 	}
 	if len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
@@ -174,6 +174,7 @@ type Stats struct {
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
+	routes                                                      autoRoutes
 	mu                                                          sync.Mutex
 	rules                                                       Rules
 	port, appPort                                               int
@@ -239,6 +240,16 @@ func (p *Proxy) recordError(e error) {
 		msg := e.Error()
 		p.lastError.Store(&msg)
 	}
+}
+func (p *Proxy) SetPreferredPorts(port, app int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if port < 0 || port > 65535 || app < 0 || app > 65535 || p.run != nil {
+		return fmt.Errorf("invalid port or proxy running")
+	}
+	p.port = port
+	p.appPort = app
+	return nil
 }
 func (p *Proxy) Start() error {
 	p.mu.Lock()
@@ -436,9 +447,11 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 		return
 	}
 	done := make(chan struct{}, 2)
+	probe := &tlsProbe{source: upstream, routes: &p.routes}
+	defer probe.finish()
 	go func() {
 		defer func() { done <- struct{}{} }()
-		n, _ := io.Copy(client, upstream)
+		n, _ := io.Copy(client, probe)
 		p.down.Add(n)
 		if c, ok := client.(*net.TCPConn); ok {
 			c.CloseWrite()
@@ -449,7 +462,26 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 		var n int64
 		if selected && rules.Technique != "direct" {
 			client.SetReadDeadline(time.Now().Add(12 * time.Second))
-			nn, changed, err := firstTLS(b.Reader, upstream, rules.Technique)
+			tech := rules.Technique
+			if tech == "auto" {
+				if hdr, err := b.Reader.Peek(5); err == nil && hdr[0] == 22 && hdr[1] == 3 {
+					size := int(binary.BigEndian.Uint16(hdr[3:5]))
+					if size >= 8 && size <= 16384 {
+						if hello, err := b.Reader.Peek(size + 5); err == nil && hello[5] == 1 {
+							host, _, _ := net.SplitHostPort(addr)
+							if name := serverName(hello); name != "" {
+								host = name
+							}
+							tech = p.routes.pick(host)
+							probe.begin(host, tech)
+						}
+					}
+				}
+				if tech == "auto" {
+					tech = "direct"
+				}
+			}
+			nn, changed, err := firstTLS(b.Reader, upstream, tech)
 			client.SetReadDeadline(time.Time{})
 			n += int64(nn)
 			if changed {
@@ -526,7 +558,7 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 	if _, e = io.ReadFull(r, b); e != nil {
 		return 0, false, e
 	}
-	if b[5] != 1 {
+	if b[5] != 1 || tech == "direct" {
 		return len(b), false, all(w, b)
 	}
 	cut := size / 2
@@ -542,7 +574,17 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 	second := append([]byte(nil), b[:5]...)
 	binary.BigEndian.PutUint16(second[3:], uint16(size-cut))
 	second = append(second, b[5+cut:]...)
-	if e = all(w, first); e == nil {
+	if tech == "records+split" {
+		for _, record := range [][]byte{first, second} {
+			cut := 5 + (len(record)-5)/2
+			if e = all(w, record[:cut]); e != nil {
+				break
+			}
+			if e = all(w, record[cut:]); e != nil {
+				break
+			}
+		}
+	} else if e = all(w, first); e == nil {
 		e = all(w, second)
 	}
 	return len(b), e == nil, e

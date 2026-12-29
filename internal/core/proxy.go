@@ -107,6 +107,17 @@ func New(cfg Config) (*Proxy, error) {
 	p.connect = p.dial
 	return p, nil
 }
+
+// SetPreferredPort applies only before the listener starts.
+func (p *Proxy) SetPreferredPort(port int) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if port < 0 || port > 65535 || p.run != nil {
+		return errors.New("invalid port or proxy running")
+	}
+	p.cfg.Port = port
+	return nil
+}
 func (p *Proxy) Start() error {
 	p.lifecycle.Lock()
 	defer p.lifecycle.Unlock()

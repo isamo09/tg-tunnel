@@ -102,3 +102,16 @@ func TestPrivateBlocked(t *testing.T) {
 		}
 	}
 }
+
+func TestCombinedTLSRecords(t *testing.T) {
+	input := []byte{22, 3, 1, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8}
+	var out bytes.Buffer
+	n, changed, e := firstTLS(bufio.NewReader(bytes.NewReader(input)), &out, "records+split")
+	if e != nil || !changed || n != len(input) {
+		t.Fatalf("combined %d %v %v", n, changed, e)
+	}
+	got := out.Bytes()
+	if len(got) != len(input)+5 || !bytes.Equal(append(append([]byte{}, got[5:9]...), got[14:]...), input[5:]) {
+		t.Fatalf("modified TLS data: %x", got)
+	}
+}

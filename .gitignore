@@ -5,3 +5,6 @@
 /android/app/libs/*.aar
 *.exe
 *.syso
+
+/internal/systemvpn/wintun.dll
+/internal/systemvpn/wintun-license.txt

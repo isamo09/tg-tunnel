@@ -63,6 +63,7 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 }
 func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, error) {
 	p := m.TG
+	port = m.Ports(port).Panel
 	if port < 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid panel port")
 	}
@@ -227,7 +228,7 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			json.NewEncoder(w).Encode(result)
 			return
 		}
-		if path == "api/mode" || path == "api/general" || path == "api/keep-telegram" {
+		if path == "api/mode" || path == "api/general" || path == "api/keep-telegram" || path == "api/keep-general" || path == "api/ports" {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == "GET" && path == "api/general" {
 				json.NewEncoder(w).Encode(struct {
@@ -247,11 +248,26 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			var e error
 			if path == "api/mode" {
 				e = m.Select(r.URL.Query().Get("mode"))
-			} else if path == "api/keep-telegram" {
+			} else if path == "api/ports" {
+				if desktop != nil && !desktop.State().Debug {
+					http.Error(w, "Debug required", 403)
+					return
+				}
+				var ports modes.Ports
+				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+				dec.DisallowUnknownFields()
+				if e = dec.Decode(&ports); e == nil {
+					e = m.SetPorts(ports)
+				}
+			} else if path == "api/keep-telegram" || path == "api/keep-general" {
 				enabled, err := strconv.ParseBool(r.URL.Query().Get("enabled"))
 				e = err
 				if e == nil {
-					e = m.SetKeepTelegram(enabled)
+					if path == "api/keep-general" {
+						e = m.SetKeepGeneral(enabled)
+					} else {
+						e = m.SetKeepTelegram(enabled)
+					}
 				}
 			} else {
 				var rules general.Rules

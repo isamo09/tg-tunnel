@@ -11,7 +11,33 @@ import (
 	"sync"
 )
 
+// Ports are loopback listener preferences; zero requests an automatic port.
+type Ports struct {
+	TG      int `json:"tg"`
+	General int `json:"general"`
+	App     int `json:"app"`
+	Panel   int `json:"panel"`
+}
+
+func (p Ports) Validate() error {
+	seen := map[int]bool{}
+	for _, port := range []int{p.TG, p.General, p.App, p.Panel} {
+		if port < 0 || port > 65535 {
+			return fmt.Errorf("port must be 0–65535")
+		}
+		if port != 0 && seen[port] {
+			return fmt.Errorf("ports must be distinct")
+		}
+		if port != 0 {
+			seen[port] = true
+		}
+	}
+	return nil
+}
+
 type Config struct {
+	KeepGeneral    *bool         `json:"keepGeneral,omitempty"`
+	Ports          *Ports        `json:"ports,omitempty"`
 	KeepTelegram   *bool         `json:"keepTelegram,omitempty"`
 	GeneralWanted  bool          `json:"generalWanted,omitempty"`
 	TelegramWanted *bool         `json:"telegramWanted,omitempty"`
@@ -22,6 +48,9 @@ type Config struct {
 	TGFallback     *bool         `json:"tgFallback,omitempty"`
 }
 type Status struct {
+	KeepGeneral   bool  `json:"keepGeneral"`
+	GeneralWanted bool  `json:"generalWanted"`
+	Ports         Ports `json:"ports"`
 	core.Stats
 	Mode           string        `json:"mode"`
 	Telegram       core.Stats    `json:"telegram"`
@@ -67,6 +96,11 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 		c.PresetRevision = 1
 		migrate = true
 	}
+	if c.KeepGeneral == nil {
+		v := true
+		c.KeepGeneral = &v
+		migrate = true
+	}
 	if c.KeepTelegram == nil {
 		v := true
 		c.KeepTelegram = &v
@@ -95,6 +129,17 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 	g, e := general.New(8899, c.General)
 	if e != nil {
 		return nil, e
+	}
+	if c.Ports != nil {
+		if e := c.Ports.Validate(); e != nil {
+			return nil, e
+		}
+		if e := p.SetPreferredPort(c.Ports.TG); e != nil {
+			return nil, e
+		}
+		if e := g.SetPreferredPorts(c.Ports.General, c.Ports.App); e != nil {
+			return nil, e
+		}
 	}
 	m := &Manager{TG: p, General: g, cfg: c, path: path}
 	if migrate {
@@ -137,7 +182,7 @@ func Profile(name string) string {
 	return filepath.Join(d, "tg-tunnel", name+"-modes.json")
 }
 func (m *Manager) statusLocked() Status {
-	s := Status{Stats: m.TG.Status(), Telegram: m.TG.Status(), Mode: m.cfg.Mode, General: m.General.Status(), KeepTelegram: *m.cfg.KeepTelegram, TelegramWanted: *m.cfg.TelegramWanted}
+	s := Status{KeepGeneral: *m.cfg.KeepGeneral, GeneralWanted: m.cfg.GeneralWanted, Ports: m.portsLocked(0), Stats: m.TG.Status(), Telegram: m.TG.Status(), Mode: m.cfg.Mode, General: m.General.Status(), KeepTelegram: *m.cfg.KeepTelegram, TelegramWanted: *m.cfg.TelegramWanted}
 	if s.Mode == "general" {
 		g := s.General
 		s.Stats = core.Stats{Running: g.Running, Port: g.Port, Active: g.Active, Total: g.Total, Up: g.Up, Down: g.Down, Errors: g.Errors}
@@ -231,7 +276,7 @@ func (m *Manager) Select(mode string) error {
 	}
 	next := m.cfg
 	next.Mode = mode
-	if mode != "general" {
+	if mode != "general" && !*next.KeepGeneral {
 		next.GeneralWanted = false
 	}
 	if e := m.save(next); e != nil {
@@ -240,7 +285,7 @@ func (m *Manager) Select(mode string) error {
 	if !*next.KeepTelegram && mode != "telegram" {
 		m.TG.Stop()
 	}
-	if mode != "general" {
+	if mode != "general" && !*next.KeepGeneral {
 		m.stopGeneralLocked()
 	}
 	m.cfg = next
@@ -298,6 +343,56 @@ func (m *Manager) RestoreGeneralAfterCrash() error {
 	if m.cfg.Mode == "general" && m.cfg.GeneralWanted {
 		return m.startModeLocked("general")
 	}
+	return nil
+}
+func (m *Manager) RestoreGeneral() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if *m.cfg.KeepGeneral && m.cfg.GeneralWanted {
+		return m.startModeLocked("general")
+	}
+	return nil
+}
+func (m *Manager) SetKeepGeneral(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.cfg
+	c.KeepGeneral = &enabled
+	if !enabled && c.Mode != "general" {
+		c.GeneralWanted = false
+	}
+	if e := m.save(c); e != nil {
+		return e
+	}
+	m.cfg = c
+	if !enabled && c.Mode != "general" {
+		m.stopGeneralLocked()
+	}
+	return nil
+}
+func (m *Manager) portsLocked(panel int) Ports {
+	if m.cfg.Ports != nil {
+		return *m.cfg.Ports
+	}
+	return Ports{TG: m.TG.Status().Port, General: 8899, App: 8900, Panel: panel}
+}
+func (m *Manager) Ports(panel int) Ports {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.portsLocked(panel)
+}
+func (m *Manager) SetPorts(p Ports) error {
+	if e := p.Validate(); e != nil {
+		return e
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.cfg
+	c.Ports = &p
+	if e := m.save(c); e != nil {
+		return e
+	}
+	m.cfg = c
 	return nil
 }
 func (m *Manager) SetKeepTelegram(enabled bool) error {

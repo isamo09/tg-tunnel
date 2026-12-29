@@ -139,6 +139,55 @@ func SetKeepTelegram(profile string, enabled bool) error {
 	return m.SetKeepTelegram(enabled)
 }
 
+func WantGeneral(profile string) bool {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return false
+	}
+	s := m.Status()
+	return s.KeepGeneral && s.GeneralWanted
+}
+func KeepGeneral(profile string) bool {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	return e == nil && m.Status().KeepGeneral
+}
+func SetKeepGeneral(profile string, enabled bool) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return e
+	}
+	return m.SetKeepGeneral(enabled)
+}
+func PortSettings(profile string) (string, error) {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(m.Ports(0))
+	return string(b), e
+}
+func SavePorts(profile, raw string) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return e
+	}
+	var p modes.Ports
+	if e = json.Unmarshal([]byte(raw), &p); e != nil {
+		return e
+	}
+	return m.SetPorts(p)
+}
+
 // Pause stops the proxy while retaining the panel for notification controls.
 func Pause() {
 	lifecycle.Lock()
@@ -278,7 +327,7 @@ func rulesManager(profile string) (*modes.Manager, error) {
 	if m != nil {
 		return m, nil
 	}
-	p, e := core.New(core.Config{})
+	p, e := core.New(core.Config{Port: 1443})
 	if e != nil {
 		return nil, e
 	}

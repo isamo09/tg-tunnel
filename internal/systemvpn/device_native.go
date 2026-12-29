@@ -15,6 +15,9 @@ import (
 type nativeDevice struct{ tun wtun.Device }
 
 func newDevice() (tunnel.Device, string, error) {
+	if e := prepareWintun(); e != nil {
+		return nil, "", e
+	}
 	name := fmt.Sprintf("TG Tunnel %d", os.Getpid())
 	if runtime.GOOS == "darwin" {
 		name = "utun"

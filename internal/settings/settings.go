@@ -14,7 +14,7 @@ type Config struct {
 	ChannelExplicit bool   `json:"channelExplicit"`
 	Auto            bool   `json:"auto"`
 	Debug           bool   `json:"debug"`
-	SystemVPN       bool   `json:"systemVPN,omitempty"`
+	SystemVPN       bool   `json:"systemVPN"`
 	Width           int    `json:"width"`
 	Height          int    `json:"height"`
 	Secret          string `json:"secret"`
@@ -32,7 +32,7 @@ func path(name string) (string, error) {
 	return filepath.Join(d, name+".json"), nil
 }
 func Load(name, channel string) (Config, error) {
-	c := Config{Channel: channel}
+	c := Config{Channel: channel, SystemVPN: true}
 	p, e := path(name)
 	if e != nil {
 		return c, e

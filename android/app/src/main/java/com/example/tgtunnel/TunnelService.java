@@ -68,7 +68,7 @@ public final class TunnelService extends VpnService {
     private Notification notification(){
         boolean tg=telegramRunning(),vpn=vpnReady;
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        String status="TG: "+(tg?"работает":"выкл.")+"  •  VPN: "+(vpn?"работает":"выкл.");
+        String status="TG: "+(tg?"работает":"выкл.")+"  •  Лок. VPN: "+(vpn?"работает":"выкл.");
         if(busy)status+="  ·  Переключение…";
         String detail=status+(startupError.isEmpty()?"":"\n"+startupError);
         return new Notification.Builder(this,CHANNEL).setContentTitle("TG Tunnel")
@@ -98,10 +98,16 @@ public final class TunnelService extends VpnService {
                 boolean stop=STOP.equals(action)||STOP_TG.equals(action)||STOP_VPN.equals(action);
                 target=START_TG.equals(action)||STOP_TG.equals(action)?"telegram":START_VPN.equals(action)||STOP_VPN.equals(action)?"general":chosen;
                 // Only an actual change of the selected profile closes the old general mode.
-                if(select&&!chosen.equals(mode)&&"telegram".equals(chosen)&&vpnReady){try{closeVPN();}finally{Mobile.stopProxyMode("general");}}
+                if(select&&!chosen.equals(mode)&&"telegram".equals(chosen)&&vpnReady&&!Mobile.keepGeneral(profile)){try{closeVPN();}finally{Mobile.stopProxyMode("general");}}
                 Mobile.prepareMode(1443,0,secret(),false,chosen,profile);
                 mode=chosen;
-                if(select){if(RESTORE.equals(action))Mobile.restoreTelegram();}
+                if(select){if(RESTORE.equals(action)){
+                    if(Mobile.wantGeneral(profile)&&VpnService.prepare(this)==null){
+                        try{Mobile.startProxyMode("general");if(tun==null)openVPN();}
+                        catch(Exception e){closeVPN();try{Mobile.stopProxyMode("general");}catch(Exception ignored){}startupError=e.getMessage();}
+                    }
+                    Mobile.restoreTelegram();
+                }}
                 else if(stop){
                     if("general".equals(target))closeVPN();Mobile.stopProxyMode(target);
                 }else{
@@ -136,7 +142,7 @@ public final class TunnelService extends VpnService {
     private void openVPN() throws Exception {
         String stage="настройка адресов TUN";
         try {
-        Builder builder=new Builder().setSession("TG Tunnel · VPN тоннель").setMtu(1500)
+        Builder builder=new Builder().setSession("TG Tunnel · локальный VPN").setMtu(1500)
             .addAddress("10.231.0.2",30)
             .addAddress("fd82:7467:7475::2",64)
             .addDisallowedApplication(getPackageName());
@@ -178,7 +184,7 @@ public final class TunnelService extends VpnService {
         }catch(Exception e){
             android.util.Log.e("TG Tunnel","VPN startup failed: "+stage,e);
             closeVPN();
-            throw new IllegalStateException("VPN тоннель — "+stage+": "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()),e);
+            throw new IllegalStateException("Локальный VPN — "+stage+": "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()),e);
         }
     }
     private void closeVPN(){

@@ -151,9 +151,11 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		return
 	}
 	done := make(chan struct{})
+	probe := &tlsProbe{source: remote, routes: &p.routes}
+	defer probe.finish()
 	go func() {
 		defer close(done)
-		n, _ := io.Copy(c, remote)
+		n, _ := io.Copy(c, probe)
 		p.down.Add(n)
 		if w, ok := c.(interface{ CloseWrite() error }); ok {
 			w.CloseWrite()
@@ -169,7 +171,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		n := int(binary.BigEndian.Uint16(h[3:5]))
 		if n >= 8 && n <= 16384 {
 			if hello, e := b.Peek(n + 5); e == nil {
-				selected = selected || rules.Matches(serverName(hello))
+				if name := serverName(hello); name != "" {
+					host = name
+				}
+				selected = selected || rules.Matches(host)
 			}
 		}
 	}
@@ -184,7 +189,17 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		h, _ := b.Peek(5)
 		n := int(binary.BigEndian.Uint16(h[3:5]))
 		if h[0] == 22 && h[1] == 3 && n >= 8 && n <= 16384 && b.Buffered() >= n+5 {
-			count, modified, err := firstTLS(b, remote, rules.Technique)
+			tech := rules.Technique
+			if tech == "auto" {
+				hello, _ := b.Peek(n + 5)
+				if hello[5] == 1 {
+					tech = p.routes.pick(host)
+					probe.begin(host, tech)
+				} else {
+					tech = "direct"
+				}
+			}
+			count, modified, err := firstTLS(b, remote, tech)
 			p.up.Add(int64(count))
 			if modified {
 				p.modified.Add(1)

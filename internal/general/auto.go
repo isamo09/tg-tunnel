@@ -1,0 +1,104 @@
+package general
+
+import (
+	"io"
+	"sync"
+	"time"
+)
+
+// Automatic selection is per hostname/IP, bounded and sticky. A first TLS
+// response is only a heuristic, not proof of successful HTTPS or DPI bypass.
+// No application bytes are replayed and active flows are never replaced.
+var techniques = []string{"records", "split", "records+split", "direct"}
+
+type routeHistory struct {
+	choice, failures int
+	changed          time.Time
+}
+type autoRoutes struct {
+	mu    sync.Mutex
+	hosts map[string]routeHistory
+}
+
+func (a *autoRoutes) pick(host string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.hosts == nil {
+		a.hosts = make(map[string]routeHistory)
+	}
+	if len(a.hosts) >= 512 {
+		if _, ok := a.hosts[host]; !ok {
+			for k := range a.hosts {
+				delete(a.hosts, k)
+				break
+			}
+		}
+	}
+	h := a.hosts[host]
+	a.hosts[host] = h
+	return techniques[h.choice]
+}
+func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h, ok := a.hosts[host]
+	if !ok || techniques[h.choice] != choice {
+		return
+	}
+	if success {
+		h.failures = 0
+	} else {
+		h.failures++
+		if h.failures >= 2 && (h.changed.IsZero() || now.Sub(h.changed) >= 15*time.Second) {
+			h.choice = (h.choice + 1) % len(techniques)
+			h.failures = 0
+			h.changed = now
+		}
+	}
+	a.hosts[host] = h
+}
+
+type tlsProbe struct {
+	mu             sync.Mutex
+	source         io.Reader
+	routes         *autoRoutes
+	host, choice   string
+	began          time.Time
+	first          byte
+	seen, reported bool
+}
+
+func (p *tlsProbe) begin(host, choice string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.host, p.choice, p.began = host, choice, time.Now()
+	p.observe()
+}
+func (p *tlsProbe) observe() {
+	if p.reported || p.began.IsZero() || !p.seen {
+		return
+	}
+	p.reported = true
+	p.routes.report(p.host, p.choice, p.first == 22 || p.first == 23, time.Now())
+}
+func (p *tlsProbe) Read(b []byte) (int, error) {
+	n, e := p.source.Read(b)
+	if n > 0 {
+		p.mu.Lock()
+		if !p.seen {
+			p.seen = true
+			p.first = b[0]
+		}
+		p.observe()
+		p.mu.Unlock()
+	}
+	return n, e
+}
+func (p *tlsProbe) finish() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.reported && !p.began.IsZero() && time.Since(p.began) >= 1500*time.Millisecond {
+		p.reported = true
+		p.routes.report(p.host, p.choice, false, time.Now())
+	}
+}
