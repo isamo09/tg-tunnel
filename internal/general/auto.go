@@ -2,6 +2,8 @@ package general
 
 import (
 	"io"
+	"errors"
+	"net"
 	"sync"
 	"time"
 )
@@ -129,6 +131,7 @@ func (p *tlsProbe) begin(host, choice string) {
 		}
 	}
 	p.observe()
+	p.failIfRemoteEnded()
 }
 func (p *tlsProbe) observe() {
 	if p.reported || p.began.IsZero() || !p.seen {
@@ -151,17 +154,21 @@ func (p *tlsProbe) Read(b []byte) (int, error) {
 				}
 			}
 		}
-		if e == io.EOF && !p.began.IsZero() { p.remoteEnded = true }
+		if e!=nil&&!errors.Is(e,net.ErrClosed)&&!errors.Is(e,io.ErrClosedPipe){p.remoteEnded=true}
 		p.observe()
+		p.failIfRemoteEnded()
 		p.mu.Unlock()
 	}
 	return n, e
 }
+func (p *tlsProbe) failIfRemoteEnded(){
+	if !p.reported && !p.began.IsZero() && p.remoteEnded && !p.seen {
+		p.reported=true
+		p.routes.report(p.host,p.choice,false,time.Now())
+	}
+}
 func (p *tlsProbe) finish() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.reported && !p.began.IsZero() && (p.remoteEnded || time.Since(p.began) >= 1500*time.Millisecond) {
-		p.reported = true
-		p.routes.report(p.host, p.choice, false, time.Now())
-	}
+	p.failIfRemoteEnded()
 }

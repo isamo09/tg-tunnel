@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -119,62 +120,31 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		} else if port == "443" {
 			p.udp443.Add(1)
 		}
-		// Preserve datagram boundaries; expire idle flows in either direction.
-		done := make(chan struct{})
-		relay := func(dst, src net.Conn, counter func(int64)) {
-			defer close(done)
-			defer remote.Close()
-			defer c.Close()
-			buf := make([]byte, 65535)
-			for {
-				src.SetReadDeadline(time.Now().Add(idle))
-				n, e := src.Read(buf)
-				if e != nil {
-					return
-				}
-				w, e := dst.Write(buf[:n])
-				counter(int64(w))
-				if e != nil {
-					return
-				}
-			}
-		}
-		go relay(remote, c, func(n int64) { p.up.Add(n) })
-		buf := make([]byte, 65535)
-		replied := false
-		for {
-			remote.SetReadDeadline(time.Now().Add(idle))
-			n, e := remote.Read(buf)
-			if e != nil {
-				break
-			}
-			if !replied {
-				replied = true
-				if port == "443" { p.udp443Replies.Add(1) }
-			}
-			w, e := c.Write(buf[:n])
-			p.down.Add(int64(w))
-			if e != nil {
-				break
-			}
-		}
-		c.Close()
-		remote.Close()
-		<-done
+		var sent atomic.Bool
+		replied:=false
+		expired:=relayDatagrams(r.ctx,c,remote,idle,func(n int64){p.up.Add(n);if n>0{sent.Store(true)}},func(n int64){p.down.Add(n)},func(){replied=true;if port=="443"{p.udp443Replies.Add(1)}})
+		if port=="53"&&expired&&sent.Load()&&!replied&&r.ctx.Err()==nil{p.recordDNSError(fmt.Errorf("TUN UDP DNS %s: no reply before idle timeout",address))}
+
 		return
 	}
 	done := make(chan struct{})
+	firstHalf:=make(chan struct{},2)
+	finished:=make(chan struct{})
+	defer close(finished)
+	activity:=newFlowActivity()
+	closeBoth:=func(){c.Close();remote.Close()}
+	go watchDrain(r.ctx,firstHalf,finished,activity,60*time.Second,closeBoth)
 	probe := &tlsProbe{source: remote, routes: &p.routes}
 	defer probe.finish()
 	go func() {
 		defer close(done)
-		n, _ := io.Copy(c, probe)
+		defer func(){firstHalf<-struct{}{}}()
+		n, err := io.Copy(activityWriter{c,activity}, probe)
 		p.down.Add(n)
-		// Bound a half-closed client even if the local stack lacks CloseWrite.
-		c.SetReadDeadline(time.Now().Add(15 * time.Second))
+		if err!=nil {closeBoth();return}
 		if w, ok := c.(interface{ CloseWrite() error }); ok {
-			w.CloseWrite()
-		}
+			_ = w.CloseWrite()
+		} else {c.Close()}
 	}()
 	b := bufio.NewReaderSize(c, 16389)
 	host, _, _ := net.SplitHostPort(address)
@@ -233,6 +203,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 			count, modified, err := firstTLS(b, remote, tech)
 			p.up.Add(int64(count))
+			if count>0{activity.touch()}
 			if modified {
 				p.modified.Add(1)
 			}
@@ -244,12 +215,12 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 		}
 	}
-	n, _ := io.Copy(remote, b)
+	n, err := io.Copy(activityWriter{remote,activity}, b)
 	p.up.Add(n)
-	if w, ok := remote.(interface{ CloseWrite() error }); ok {
-		w.CloseWrite()
-	}
-	remote.SetReadDeadline(time.Now().Add(60 * time.Second))
+	if err!=nil {closeBoth()} else if w, ok := remote.(interface{ CloseWrite() error }); ok {
+		_ = w.CloseWrite()
+	} else {remote.Close()}
+	firstHalf<-struct{}{}
 	<-done
 }
 func (p *Proxy) ForwardTCP(c net.Conn, address string, force bool) {

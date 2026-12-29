@@ -235,19 +235,20 @@ func New(port int, r Rules) (*Proxy, error) {
 	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.preferTCP.Store(r.PreferTCP)
 	p.dial = safeDial
-	p.tunDial = func(ctx context.Context, network, address string) (net.Conn, error) {
-		return netpath.Dialer().DialContext(ctx, network, address)
-	}
+	p.tunDial = defaultTunnelDial
 	return p, nil
+}
+
+func defaultTunnelDial(ctx context.Context, network, address string) (net.Conn, error) {
+	return netpath.Dialer().DialContext(ctx, network, address)
 }
 
 // SetTunnelDialer allows a platform or a test to provide an outbound socket path.
 func (p *Proxy) SetTunnelDialer(d func(context.Context, string, string) (net.Conn, error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if d != nil {
-		p.tunDial = d
-	}
+	if d == nil { d = defaultTunnelDial }
+	p.tunDial = d
 }
 func (p *Proxy) SetRules(r Rules) error {
 	r, e := Normalize(r)
@@ -498,18 +499,22 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 		return
 	}
 	done := make(chan struct{}, 2)
+	firstHalf:=make(chan struct{},2)
+	finished:=make(chan struct{})
+	defer close(finished)
+	activity:=newFlowActivity()
+	closeBoth:=func(){client.Close();upstream.Close()}
+	go watchDrain(r.ctx,firstHalf,finished,activity,60*time.Second,closeBoth)
 	probe := &tlsProbe{source: upstream, routes: &p.routes}
 	defer probe.finish()
 	go func() {
-		defer func() { done <- struct{}{} }()
-		n, _ := io.Copy(client, probe)
+		defer func() { firstHalf<-struct{}{};done <- struct{}{} }()
+		n, err := io.Copy(activityWriter{client,activity}, probe)
 		p.down.Add(n)
-		if c, ok := client.(*net.TCPConn); ok {
-			c.CloseWrite()
-		}
+		if err!=nil {closeBoth()} else if c, ok := client.(*net.TCPConn); ok {_=c.CloseWrite()} else {client.Close()}
 	}()
 	go func() {
-		defer func() { done <- struct{}{} }()
+		defer func() { firstHalf<-struct{}{};done <- struct{}{} }()
 		var n int64
 		if selected && rules.Technique == "direct" {
 			p.routes.manual("direct")
@@ -541,6 +546,7 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 			nn, changed, err := firstTLS(b.Reader, upstream, tech)
 			client.SetReadDeadline(time.Time{})
 			n += int64(nn)
+			if nn>0{activity.touch()}
 			if changed {
 				p.modified.Add(1)
 			}
@@ -551,17 +557,12 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 				return
 			}
 		}
-		nn, _ := io.Copy(upstream, b.Reader)
+		nn, err := io.Copy(activityWriter{upstream,activity}, b.Reader)
 		n += nn
 		p.up.Add(n)
-		if c, ok := upstream.(*net.TCPConn); ok {
-			c.CloseWrite()
-		}
+		if err!=nil {closeBoth()} else if c,ok:=upstream.(*net.TCPConn);ok{_=c.CloseWrite()}else{upstream.Close()}
 	}()
 	<-done
-	// Permit the remaining half to flush a response, but bound teardown.
-	client.SetDeadline(time.Now().Add(15 * time.Second))
-	upstream.SetDeadline(time.Now().Add(15 * time.Second))
 	<-done
 	client.Close()
 	upstream.Close()
