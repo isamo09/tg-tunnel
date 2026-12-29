@@ -15,16 +15,33 @@ import (
 func ps(script string) command {
 	return cmd("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; "+script)
 }
+// Windows chooses routes by prefix length and route + interface metric.
+// Use only connected interfaces and the same combined metric, not RouteMetric alone.
 func defaultInterface(prefix string) (*net.Interface, error) {
-	out, e := ps("Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '" + prefix + "' } | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty InterfaceIndex").run()
-	if e != nil {
-		return nil, e
+	family := "IPv4"
+	if strings.Contains(prefix, ":") {
+		family = "IPv6"
 	}
-	i, e := strconv.Atoi(strings.TrimSpace(out))
-	if e != nil {
-		return nil, fmt.Errorf("no default route %s", prefix)
+	script := "$metrics=@{}; Get-NetIPInterface -AddressFamily " + family +
+		" | Where-Object { $_.ConnectionState -eq 'Connected' } | ForEach-Object { $metrics[[int]$_.InterfaceIndex]=[int]$_.InterfaceMetric }; " +
+		"Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '" + prefix +
+		"' -and $metrics.ContainsKey([int]$_.InterfaceIndex) } | Sort-Object @{Expression={[long]$_.RouteMetric+$metrics[[int]$_.InterfaceIndex]}},InterfaceIndex | Select-Object -ExpandProperty InterfaceIndex"
+	out, e := ps(script).run()
+	if e != nil { return nil, e }
+	for _, line := range strings.Fields(out) {
+		i, e := strconv.Atoi(line)
+		if e != nil { continue }
+		iface, e := net.InterfaceByIndex(i)
+		if e != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || strings.HasPrefix(iface.Name,"TG Tunnel ") { continue }
+		addrs, e := iface.Addrs()
+		if e != nil { continue }
+		for _, addr := range addrs {
+			ip, _, e := net.ParseCIDR(addr.String())
+			if e != nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() { continue }
+			if (family == "IPv4") == (ip.To4() != nil) { return iface, nil }
+		}
 	}
-	return net.InterfaceByIndex(i)
+	return nil, fmt.Errorf("no connected default route %s with a usable source address", prefix)
 }
 func underlying() (path, error) {
 	// Wintun and route installation require an elevated token, not merely
@@ -80,7 +97,7 @@ func configure(name string, v6 bool) ([]route, error) {
 			return nil, fmt.Errorf("existing route %s; stop other VPN first", prefix)
 		}
 		args := " -DestinationPrefix '" + prefix + "' -InterfaceIndex " + idx + " -NextHop '" + hop + "' -PolicyStore ActiveStore"
-		routes = append(routes, route{ps("New-NetRoute" + args + " -RouteMetric 5 | Out-Null"), ps("Remove-NetRoute" + args + " -Confirm:$false")})
+		routes = append(routes, route{ps("New-NetRoute" + args + " -RouteMetric 5 | Out-Null"), ps("Get-NetRoute -PolicyStore ActiveStore | Where-Object { $_.DestinationPrefix -eq '" + prefix + "' -and $_.InterfaceIndex -eq " + idx + " -and $_.NextHop -eq '" + hop + "' } | Remove-NetRoute -Confirm:$false")})
 	}
 	return routes, nil
 }

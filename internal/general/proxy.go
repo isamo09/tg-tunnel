@@ -24,19 +24,20 @@ import (
 type Group struct {
 	Name    string   `json:"name"`
 	Domains []string `json:"domains"`
+	Packages []string `json:"packages,omitempty"`
 }
 
 var Presets = []Group{
-	{"Telegram", []string{"telegram.org", "t.me", "telegram.me", "telegram.dog", "telegra.ph", "telesco.pe", "telegram-cdn.org"}},
-	{"Discord", []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com", "discordstatus.com"}},
-	{"YouTube", []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com"}},
-	{"WhatsApp", []string{"whatsapp.com", "whatsapp.net", "wa.me"}},
-	{"Instagram / Facebook", []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fb.com", "messenger.com"}},
-	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}},
-	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}},
-	{"Wikipedia", []string{"wikipedia.org", "wikimedia.org", "wikimediafoundation.org", "wikidata.org", "wikisource.org", "wiktionary.org", "wikiquote.org", "wikibooks.org", "wikinews.org", "wikiversity.org", "wikivoyage.org", "mediawiki.org"}},
-	{"Google Search", []string{"google.com", "google.ru", "gstatic.com"}},
-	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}},
+	{"Telegram", []string{"telegram.org", "t.me", "telegram.me", "telegram.dog", "telegra.ph", "telesco.pe", "telegram-cdn.org"}, []string{"org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus", "nekox.messenger"}},
+	{"Discord", []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com", "discordstatus.com"}, []string{"com.discord"}},
+	{"YouTube", []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com", "youtubeeducation.googleapis.com"}, []string{"com.google.android.youtube", "com.google.android.apps.youtube.music", "com.google.android.apps.youtube.kids", "com.google.android.youtube.tv", "app.revanced.android.youtube", "app.revanced.android.apps.youtube.music"}},
+	{"WhatsApp", []string{"whatsapp.com", "whatsapp.net", "wa.me"}, []string{"com.whatsapp", "com.whatsapp.w4b"}},
+	{"Instagram / Facebook", []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fb.com", "messenger.com"}, []string{"com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.facebook.orca", "com.facebook.mlite"}},
+	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}, []string{"com.twitter.android", "com.twitter.android.lite"}},
+	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}, []string{"org.thoughtcrime.securesms"}},
+	{"Wikipedia", []string{"wikipedia.org", "wikimedia.org", "wikimediafoundation.org", "wikidata.org", "wikisource.org", "wiktionary.org", "wikiquote.org", "wikibooks.org", "wikinews.org", "wikiversity.org", "wikivoyage.org", "mediawiki.org"}, []string{"org.wikipedia", "org.wikipedia.beta"}},
+	{"Google Search", []string{"google.com", "google.ru", "gstatic.com"}, []string{"com.google.android.googlequicksearchbox"}},
+	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}, []string{"com.github.android"}},
 }
 
 type Rules struct {
@@ -140,6 +141,22 @@ func match(host, rule string) bool {
 	}
 	return host == rule || strings.HasSuffix(host, "."+rule)
 }
+// MatchesApp uses exact Android package IDs, never app labels or substrings.
+func (r Rules) MatchesApp(pkg string) bool {
+	for _, g := range Presets {
+		if contains(r.Groups, g.Name) && contains(g.Packages, pkg) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Proxy) MatchesApp(pkg string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.rules.MatchesApp(pkg)
+}
+
 func (r Rules) Matches(host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
 	for _, g := range Presets {

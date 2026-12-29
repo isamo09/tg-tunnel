@@ -293,6 +293,14 @@ func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
 	return version.DownloadCandidate(context.Background(), r, directory, updateProgress)
 }
 
+// MatchesPresetApp uses the currently active rules, including edits while VPN runs.
+func MatchesPresetApp(pkg string) bool {
+	mu.Lock()
+	m := proxy
+	mu.Unlock()
+	return m != nil && m.General.MatchesApp(pkg)
+}
+
 // Offline rules access; the same profile is shared by the foreground service.
 func GeneralRules(profile string) (string, error) {
 	lifecycle.Lock()

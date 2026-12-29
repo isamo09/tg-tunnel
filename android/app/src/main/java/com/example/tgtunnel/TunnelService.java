@@ -214,12 +214,13 @@ public final class TunnelService extends VpnService {
         stage="запуск Go-ядра";
         Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{
             if(Build.VERSION.SDK_INT<29)return false;
-            Set<String> selected=getSharedPreferences("tunnel",MODE_PRIVATE).getStringSet("apps",Collections.emptySet());
-            if(selected.isEmpty())return false;
+            SharedPreferences preferences=getSharedPreferences("tunnel",MODE_PRIVATE);
+            Set<String> selected=preferences.getStringSet("apps",Collections.emptySet());
+            Set<String> excluded=preferences.getStringSet("apps_excluded",Collections.emptySet());
             try{
                 int uid=cm.getConnectionOwnerUid(6,new InetSocketAddress(source,(int)sourcePort),new InetSocketAddress(destination,(int)destinationPort));
                 String[] packages=getPackageManager().getPackagesForUid(uid);
-                if(packages!=null)for(String pkg:packages)if(selected.contains(pkg))return true;
+                if(packages!=null)for(String pkg:packages)if(!excluded.contains(pkg)&&(selected.contains(pkg)||Mobile.matchesPresetApp(pkg)))return true;
             }catch(Exception ignored){}
             return false;
         });vpnReady=true;

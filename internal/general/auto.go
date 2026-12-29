@@ -9,7 +9,7 @@ import (
 // Automatic selection is per hostname/IP, bounded and sticky. A first TLS
 // response is only a heuristic, not proof of successful HTTPS or DPI bypass.
 // No application bytes are replayed and active flows are never replaced.
-var techniques = []string{"records", "split", "records+split", "direct"}
+var techniques = []string{"direct", "records", "split", "records+split"}
 
 type routeHistory struct {
 	choice, failures int
@@ -115,12 +115,19 @@ type tlsProbe struct {
 	began          time.Time
 	first          byte
 	seen, reported bool
+	remoteEnded bool
 }
 
 func (p *tlsProbe) begin(host, choice string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.host, p.choice, p.began = host, choice, time.Now()
+	// Bound the first TLS response, not the lifetime of an established stream.
+	if !p.seen {
+		if d, ok := p.source.(interface{ SetReadDeadline(time.Time) error }); ok {
+			_ = d.SetReadDeadline(p.began.Add(8 * time.Second))
+		}
+	}
 	p.observe()
 }
 func (p *tlsProbe) observe() {
@@ -133,12 +140,18 @@ func (p *tlsProbe) observe() {
 }
 func (p *tlsProbe) Read(b []byte) (int, error) {
 	n, e := p.source.Read(b)
-	if n > 0 {
+	if n > 0 || e != nil {
 		p.mu.Lock()
-		if !p.seen {
+		if n > 0 && !p.seen {
 			p.seen = true
 			p.first = b[0]
+			if !p.began.IsZero() {
+				if d, ok := p.source.(interface{ SetReadDeadline(time.Time) error }); ok {
+					_ = d.SetReadDeadline(time.Time{})
+				}
+			}
 		}
+		if e == io.EOF && !p.began.IsZero() { p.remoteEnded = true }
 		p.observe()
 		p.mu.Unlock()
 	}
@@ -147,7 +160,7 @@ func (p *tlsProbe) Read(b []byte) (int, error) {
 func (p *tlsProbe) finish() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if !p.reported && !p.began.IsZero() && time.Since(p.began) >= 1500*time.Millisecond {
+	if !p.reported && !p.began.IsZero() && (p.remoteEnded || time.Since(p.began) >= 1500*time.Millisecond) {
 		p.reported = true
 		p.routes.report(p.host, p.choice, false, time.Now())
 	}

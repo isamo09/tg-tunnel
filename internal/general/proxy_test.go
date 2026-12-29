@@ -126,3 +126,17 @@ func TestGoogleSearchOptIn(t *testing.T) {
 		t.Fatalf("Google Search rules: %+v %v", r, e)
 	}
 }
+
+func TestPresetAndroidPackages(t *testing.T) {
+	r := Defaults()
+	for _, pkg := range []string{"org.telegram.messenger", "com.google.android.youtube", "com.discord", "com.whatsapp", "com.github.android"} {
+		if !r.MatchesApp(pkg) { t.Errorf("missing %s", pkg) }
+	}
+	for _, pkg := range []string{"com.google.android.googlequicksearchbox", "com.google.android.youtube.fake", "com.ozon"} {
+		if r.MatchesApp(pkg) { t.Errorf("unexpected %s", pkg) }
+	}
+	r.Groups = []string{"Google Search"}
+	if !r.MatchesApp("com.google.android.googlequicksearchbox") || r.MatchesApp("com.google.android.youtube") {
+		t.Fatal("disabled groups must not select apps")
+	}
+}
