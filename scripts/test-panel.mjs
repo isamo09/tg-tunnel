@@ -13,10 +13,23 @@ try{
  let url;
  for(let i=0;i<100&&!url;i++){url=output.match(/http:\/\/127\.0\.0\.1:\d+\/[a-f0-9]+\//)?.[0];if(!url)await sleep(100)}
  assert.ok(url,'local panel did not start');
- chrome=spawn(process.env.CHROME_BIN||'google-chrome',['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--remote-debugging-port=0','--user-data-dir='+dir+'/chrome','--window-size=1100,850','about:blank'],{stdio:'ignore'});
- let port;
- for(let i=0;i<100&&!port;i++){try{port=(await fs.readFile(dir+'/chrome/DevToolsActivePort','utf8')).split('\n')[0]}catch{};if(!port)await sleep(100)}
- assert.ok(port,'Chrome CDP did not start');
+ const chromeBin=process.env.CHROME_BIN||'google-chrome';
+ let port,chromeLog='';
+ // Hosted runners can be slow to start Chrome. Keep the actual UI test
+ // mandatory; retry only browser launch, never an assertion in the test.
+ for(let attempt=0;attempt<2&&!port;attempt++){
+   const profile=dir+'/chrome-'+attempt;
+   chrome=spawn(chromeBin,['--headless','--no-sandbox','--disable-gpu','--disable-dev-shm-usage','--no-first-run','--no-default-browser-check','--remote-debugging-port=0','--user-data-dir='+profile,'--window-size=1100,850','about:blank'],{stdio:['ignore','ignore','pipe']});
+   let launchError='';
+   chrome.on('error',e=>{launchError=e.message});
+   chrome.stderr.on('data',x=>{chromeLog=(chromeLog+x.toString()).slice(-8000)});
+   for(let i=0;i<450&&!port&&!launchError&&chrome.exitCode===null;i++){
+     try{port=(await fs.readFile(profile+'/DevToolsActivePort','utf8')).split('\n')[0]}catch{}
+     if(!port)await sleep(100)
+   }
+   if(!port){chrome.kill();chromeLog+='\nLaunch '+attempt+': '+launchError;await sleep(300)}
+ }
+ assert.ok(port,'Chrome CDP did not start: '+chromeLog);
  const pages=await (await fetch('http://127.0.0.1:'+port+'/json/list')).json();
  ws=new WebSocket(pages.find(p=>p.type==='page').webSocketDebuggerUrl);
  await new Promise((ok,fail)=>{ws.addEventListener('open',ok,{once:true});ws.addEventListener('error',fail,{once:true})});
