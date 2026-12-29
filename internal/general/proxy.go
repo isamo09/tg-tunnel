@@ -33,6 +33,8 @@ var Presets = []Group{
 	{"Instagram / Facebook", []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fb.com", "messenger.com"}},
 	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}},
 	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}},
+	{"Wikipedia", []string{"wikipedia.org", "wikimedia.org", "wikimediafoundation.org", "wikidata.org", "wikisource.org", "wiktionary.org", "wikiquote.org", "wikibooks.org", "wikinews.org", "wikiversity.org", "wikivoyage.org", "mediawiki.org"}},
+	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}},
 }
 
 type Rules struct {

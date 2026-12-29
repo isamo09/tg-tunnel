@@ -12,10 +12,11 @@ import (
 )
 
 type Config struct {
-	Mode       string        `json:"mode"`
-	General    general.Rules `json:"general"`
-	TGRoute    string        `json:"tgRoute,omitempty"`
-	TGFallback *bool         `json:"tgFallback,omitempty"`
+	PresetRevision int           `json:"presetRevision"`
+	Mode           string        `json:"mode"`
+	General        general.Rules `json:"general"`
+	TGRoute        string        `json:"tgRoute,omitempty"`
+	TGFallback     *bool         `json:"tgFallback,omitempty"`
 }
 type Status struct {
 	core.Stats
@@ -31,15 +32,32 @@ type Manager struct {
 }
 
 func New(p *core.Proxy, path, initial string) (*Manager, error) {
-	c := Config{General: general.Defaults()}
+	c := Config{General: general.Defaults(), PresetRevision: 1}
+	migrate := false
 	if path != "" {
 		if b, e := os.ReadFile(path); e == nil {
+			c.PresetRevision = 0
 			if e = json.Unmarshal(b, &c); e != nil {
 				return nil, e
 			}
 		} else if !os.IsNotExist(e) {
 			return nil, e
 		}
+	}
+	if c.PresetRevision < 1 {
+		for _, name := range []string{"Wikipedia", "GitHub"} {
+			found := false
+			for _, old := range c.General.Groups {
+				if old == name {
+					found = true
+				}
+			}
+			if !found {
+				c.General.Groups = append(c.General.Groups, name)
+			}
+		}
+		c.PresetRevision = 1
+		migrate = true
 	}
 	if initial != "" {
 		c.Mode = initial
@@ -60,6 +78,11 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 		return nil, e
 	}
 	m := &Manager{TG: p, General: g, cfg: c, path: path}
+	if migrate {
+		if e := m.save(c); e != nil {
+			return nil, e
+		}
+	}
 	return m, nil
 }
 func (m *Manager) save(c Config) error {
@@ -123,28 +146,17 @@ func (m *Manager) Select(mode string) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	old := m.cfg
-	next := old
+	if m.cfg.Mode == mode {
+		return nil
+	}
+	next := m.cfg
 	next.Mode = mode
 	if e := m.save(next); e != nil {
 		return e
 	}
-	wasRunning := m.statusLocked().Running
-	if old.Mode != mode {
-		m.TG.Stop()
-		m.General.Stop()
-	}
+	m.TG.Stop()
+	m.General.Stop()
 	m.cfg = next
-	if old.Mode == "" || wasRunning {
-		if e := m.startLocked(); e != nil {
-			m.cfg = old
-			_ = m.save(old)
-			if wasRunning {
-				_ = m.startLocked()
-			}
-			return e
-		}
-	}
 	return nil
 }
 func (m *Manager) SetRules(r general.Rules) error {

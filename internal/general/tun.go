@@ -1,0 +1,193 @@
+package general
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"io"
+	"net"
+	"time"
+)
+
+// serverName reads the hostname only from a complete, ordinary TLS ClientHello.
+// Unknown/encrypted names are not guessed.
+func serverName(b []byte) string {
+	if len(b) < 43 || b[0] != 22 || b[5] != 1 {
+		return ""
+	}
+	p := b[9:]
+	if len(p) < 35 {
+		return ""
+	}
+	i := 34
+	skip := func(n int) bool {
+		if n < 0 || i+n > len(p) {
+			return false
+		}
+		i += n
+		return true
+	}
+	if !skip(1+int(p[i])) || i+2 > len(p) {
+		return ""
+	}
+	if !skip(2+int(binary.BigEndian.Uint16(p[i:]))) || i >= len(p) {
+		return ""
+	}
+	if !skip(1+int(p[i])) || i+2 > len(p) {
+		return ""
+	}
+	end := i + 2 + int(binary.BigEndian.Uint16(p[i:]))
+	i += 2
+	if end > len(p) {
+		return ""
+	}
+	for i+4 <= end {
+		typ := binary.BigEndian.Uint16(p[i:])
+		n := int(binary.BigEndian.Uint16(p[i+2:]))
+		i += 4
+		if i+n > end {
+			return ""
+		}
+		if typ == 0 && n >= 5 && p[i+2] == 0 {
+			l := int(binary.BigEndian.Uint16(p[i+3:]))
+			if l > 0 && l <= n-5 {
+				return string(p[i+5 : i+5+l])
+			}
+		}
+		i += n
+	}
+	return ""
+}
+func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
+	p.mu.Lock()
+	r := p.run
+	rules := p.rules
+	p.mu.Unlock()
+	if r == nil {
+		c.Close()
+		return
+	}
+	defer c.Close()
+	if !r.add(c) {
+		return
+	}
+	defer r.remove(c)
+	select {
+	case p.sem <- struct{}{}:
+		defer func() { <-p.sem }()
+	case <-r.ctx.Done():
+		return
+	}
+	p.active.Add(1)
+	p.total.Add(1)
+	defer p.active.Add(-1)
+	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
+	remote, e := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
+	cancel()
+	if e != nil {
+		p.errors.Add(1)
+		return
+	}
+	defer remote.Close()
+	if !r.add(remote) {
+		return
+	}
+	defer r.remove(remote)
+	if network == "udp" {
+		p.direct.Add(1)
+		// Preserve datagram boundaries; expire idle flows in either direction.
+		done := make(chan struct{})
+		relay := func(dst, src net.Conn, counter func(int64)) {
+			defer close(done)
+			buf := make([]byte, 65535)
+			for {
+				src.SetReadDeadline(time.Now().Add(60 * time.Second))
+				n, e := src.Read(buf)
+				if e != nil {
+					return
+				}
+				w, e := dst.Write(buf[:n])
+				counter(int64(w))
+				if e != nil {
+					return
+				}
+			}
+		}
+		go relay(remote, c, func(n int64) { p.up.Add(n) })
+		buf := make([]byte, 65535)
+		for {
+			remote.SetReadDeadline(time.Now().Add(60 * time.Second))
+			n, e := remote.Read(buf)
+			if e != nil {
+				break
+			}
+			w, e := c.Write(buf[:n])
+			p.down.Add(int64(w))
+			if e != nil {
+				break
+			}
+		}
+		c.Close()
+		remote.Close()
+		<-done
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		n, _ := io.Copy(c, remote)
+		p.down.Add(n)
+		if w, ok := c.(interface{ CloseWrite() error }); ok {
+			w.CloseWrite()
+		}
+	}()
+	b := bufio.NewReaderSize(c, 16389)
+	host, _, _ := net.SplitHostPort(address)
+	selected := force || rules.Matches(host)
+	// Give client-first protocols a short opportunity to identify the destination.
+	c.SetReadDeadline(time.Now().Add(750 * time.Millisecond))
+	h, e := b.Peek(5)
+	if e == nil && h[0] == 22 && h[1] == 3 {
+		n := int(binary.BigEndian.Uint16(h[3:5]))
+		if n >= 8 && n <= 16384 {
+			if hello, e := b.Peek(n + 5); e == nil {
+				selected = selected || rules.Matches(serverName(hello))
+			}
+		}
+	}
+	c.SetReadDeadline(time.Time{})
+	if selected {
+		p.selected.Add(1)
+	} else {
+		p.direct.Add(1)
+	}
+	if selected && rules.Technique != "direct" && e == nil && b.Buffered() >= 5 {
+		// Do not wait again on an incomplete record.
+		h, _ := b.Peek(5)
+		n := int(binary.BigEndian.Uint16(h[3:5]))
+		if h[0] == 22 && h[1] == 3 && n >= 8 && n <= 16384 && b.Buffered() >= n+5 {
+			count, modified, err := firstTLS(b, remote, rules.Technique)
+			p.up.Add(int64(count))
+			if modified {
+				p.modified.Add(1)
+			}
+			if err != nil {
+				remote.Close()
+				c.Close()
+				<-done
+				return
+			}
+		}
+	}
+	n, _ := io.Copy(remote, b)
+	p.up.Add(n)
+	if w, ok := remote.(interface{ CloseWrite() error }); ok {
+		w.CloseWrite()
+	}
+	remote.SetReadDeadline(time.Now().Add(60 * time.Second))
+	<-done
+}
+func (p *Proxy) ForwardTCP(c net.Conn, address string, force bool) {
+	p.tunnelSession(c, address, "tcp", force)
+}
+func (p *Proxy) ForwardUDP(c net.Conn, address string) { p.tunnelSession(c, address, "udp", false) }

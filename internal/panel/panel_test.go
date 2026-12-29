@@ -158,14 +158,15 @@ func TestGeneralModeAPI(t *testing.T) {
 	}
 	call("api/mode?mode=general", "", false, 403)
 	call("api/mode?mode=general", "", true, 200)
-	if !m.Status().General.Running {
-		t.Fatal("general not started")
+	if m.Status().General.Running {
+		t.Fatal("general started on selection")
 	}
+	call("api/start", "", true, 200)
 	call("api/general", `{"groups":["YouTube"],"custom":["*.example.org"],"technique":"records"}`, true, 200)
 	call("api/general", `{"groups":[],"custom":["http://not-a-rule"],"technique":"records"}`, true, 400)
 	call("api/strategy?action=select&mode=IPv4", "", true, 409)
 	call("api/mode?mode=telegram", "", true, 200)
-	if !p.Status().Running || m.Status().General.Running {
+	if p.Status().Running || m.Status().General.Running {
 		t.Fatal("wrong lifecycle")
 	}
 }

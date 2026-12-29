@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 let currentMode=null,modeBusy=false,rulesLoaded=false,generalAddress='',appAddress='';
 let running=false,busy=false,polling=false,desktop=false,proxyLink='',updateResult=null,checkBusy=false;
 const native=()=>window.TGNative;
+if(native()?.openRules)document.body.classList.add('native-shell');
 let debug=false,webResize=false,resizeTimer,toastTimer,confirmAction=null,activePane='',restoreFocus=null,routeMode='auto',routeBusy=false,routeRevision=0;
 const routeModes=[['auto','Автоматически'],['DNS','DNS'],['IP','IP'],['IPv4','IPv4'],['IPv6','IPv6'],['TLS 1.2','TLS 1.2'],['TLS 1.3','TLS 1.3'],['TLS records','TLS-записи'],['TLS split','TLS-разделение'],['IP + TLS split','IP + TLS-разделение'],['IP + TLS records','IP + TLS-записи'],['TCP','Прямой TCP']];
 function notify(message){$('toast').textContent=message;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').hidden=true,4500)}
@@ -35,7 +36,7 @@ const channel=()=>$('update-channel').value;
 function action(action,extra={}){return request('desktop?'+new URLSearchParams({action,channel:channel(),...extra}),'POST')}
 function renderDesktop(s){$('network-settings').hidden=false;$('network-settings').textContent='Открыть настройки сети';webResize=!!s.webResize;setDebug(s.debug);$('auto-row').hidden=false;$('auto-update').checked=s.auto;$('hide-app').hidden=!s.canHide;$('exit-app').hidden=false;$('install-status').hidden=!s.message;$('install-status').textContent=s.message||'';$('update-link').classList.toggle('disabled',s.busy);if(s.busy)$('update-link').setAttribute('aria-disabled','true');else $('update-link').removeAttribute('aria-disabled')}
 async function refresh(){if(busy||polling||routeBusy||modeBusy)return;polling=true;const rev=routeRevision;try{const s=await request('status');if(!busy&&!routeBusy&&!modeBusy&&rev===routeRevision)render(s);if(desktop)renderDesktop(await request('desktop'));else if(native()&&native().getUpdateStatus){const msg=native().getUpdateStatus();$('install-status').textContent=msg||'';$('install-status').hidden=!msg}}catch(e){if(!busy&&!routeBusy&&rev===routeRevision){$('state').textContent='Ядро недоступно';$('toggle').disabled=true;$('open').removeAttribute('href');$('open').classList.add('disabled');$('open').setAttribute('aria-disabled','true');$('copy').disabled=true;proxyLink='';$('link').textContent='Ссылка недоступна'}}finally{polling=false}}
-$('toggle').addEventListener('click',async()=>{if(busy||modeBusy||!currentMode)return;busy=true;$('toggle').disabled=true;try{render(await request(running?'stop':'start','POST'))}catch(e){notify(e.message)}finally{busy=false;$('toggle').disabled=false}});
+$('toggle').addEventListener('click',async()=>{if(busy||modeBusy||!currentMode)return;if(native()?.toggleService){native().toggleService();return}busy=true;$('toggle').disabled=true;try{render(await request(running?'stop':'start','POST'))}catch(e){notify(e.message)}finally{busy=false;$('toggle').disabled=false}});
 $('open').addEventListener('click',async e=>{if(!running){e.preventDefault();return}if(desktop){e.preventDefault();try{await action('telegram')}catch(e){notify(e.message)}}});
 async function copyText(s){if(native()&&typeof native().copyLink==='function'){native().copyLink(s);return true}try{await navigator.clipboard.writeText(s);return true}catch(e){const t=document.createElement('textarea');t.className='copy-helper';t.value=s;t.readOnly=true;document.body.appendChild(t);t.select();let ok=false;try{ok=document.execCommand('copy')}finally{t.remove();window.getSelection()?.removeAllRanges()}return ok}}
 $('copy').addEventListener('click',async()=>{let ok=false;try{ok=await copyText(proxyLink)}catch(e){};$('copy').textContent=ok?'Скопировано':'Не удалось';setTimeout(()=>$('copy').textContent='Копировать',1500)});
@@ -65,24 +66,26 @@ function setProxyMode(mode){
  $('first-mode').hidden=!!mode;
  $('tg-connect').hidden=general||!mode;
  $('general-connect').hidden=!general;
- $('general-rules').hidden=!general;
+ $('general-rules').hidden=!general||!!native()?.openRules;
+ $('native-rules').hidden=!general||!native()?.openRules;
+ if(native()?.openRules){$('first-mode').hidden=true;$('general-setup').hidden=true;$('vpn-description').hidden=!general;}
  $('open-routes').hidden=general||!mode;
- $('mode-subtitle').textContent=general?'Общий HTTP/HTTPS прокси':'Локальный MTProto · WSS';
- $('footer-mode').textContent=general?'HTTP/HTTPS · локальный прокси, не VPN':'Локальный MTProto · не VPN';
+ $('mode-subtitle').textContent=general?(native()?.openRules?'Системный VPN':'Общий HTTP/HTTPS прокси'):'Локальный MTProto · WSS';
+ $('footer-mode').textContent=general?(native()?.openRules?'Системный VPN · TCP/UDP · TLS по правилам':'HTTP/HTTPS · локальный прокси, не VPN'):'Локальный MTProto · не VPN';
  $('connections-label').textContent=general?'Обработка / напрямую':'WSS / TCP';
  document.querySelectorAll('[data-proxy-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.proxyMode===mode)));
  setDebug(debug);
- if(general)loadRules();
+ if(general&&!native()?.openRules)loadRules();
 }
 function renderGeneral(s){
- const g=s.general||{};
- $('state').textContent=running?'Общий прокси запущен':'Общий прокси остановлен';
+ const g=s.general||{},vpn=!!native()?.openRules;
+ $('state').textContent=vpn?(running?'VPN запущен':'VPN остановлен'):(running?'Общий прокси запущен':'Общий прокси остановлен');
  $('dot').classList.toggle('on',running);$('ring').classList.toggle('on',running);$('toggle').disabled=busy||modeBusy;
  $('toggle').setAttribute('aria-label',running?'Остановить общий прокси':'Запустить общий прокси');
  generalAddress='127.0.0.1:'+g.port;appAddress='127.0.0.1:'+g.appPort;
- $('endpoint').textContent=generalAddress;$('general-address').textContent=generalAddress;$('app-address').textContent=appAddress;
+ $('endpoint').textContent=vpn?'Системный VPN':generalAddress;$('general-address').textContent=generalAddress;$('app-address').textContent=appAddress;
  $('copy-general').disabled=!running;$('copy-app').disabled=!running;
- $('hint').textContent=running?'Ожидание HTTP/HTTPS-соединений':'Нажмите кнопку для запуска';
+ $('hint').textContent=running?(vpn?'TCP/UDP · правила обработки TLS':'Ожидание HTTP/HTTPS-соединений'):'Нажмите кнопку для запуска';
  $('active').textContent=g.active||0;$('connections').textContent=(g.selected||0)+' / '+(g.direct||0);
  $('up').textContent=bytes(g.up||0);$('down').textContent=bytes(g.down||0);
  $('processed-count').textContent='TLS изменено: '+(g.modified||0)+' · Ошибок: '+(g.errors||0);
@@ -104,3 +107,5 @@ $('copy-general').addEventListener('click',async()=>{if(await copyText(generalAd
 $('copy-app').addEventListener('click',async()=>{if(await copyText(appAddress))notify('Адрес приложения скопирован')});
 $('network-settings').hidden=!native()?.wifiSettings;
 $('network-settings').addEventListener('click',()=>{if(desktop)action('network-settings').catch(e=>notify(e.message));else native()?.wifiSettings?.()});
+
+$('native-rules').addEventListener('click',()=>native()?.openRules?.());

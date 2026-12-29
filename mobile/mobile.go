@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/general"
 	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/version"
@@ -32,6 +33,9 @@ func StartMode(port int, webPort int, secret string, tcpFallback bool, mode, pro
 	existing, existingWeb := proxy, web
 	mu.Unlock()
 	if existing != nil {
+		if e := existing.Select(mode); e != nil {
+			return "", e
+		}
 		if e := existing.Start(); e != nil {
 			return "", e
 		}
@@ -152,4 +156,45 @@ func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
 		return "", fmt.Errorf("release changed or incompatible asset; check again")
 	}
 	return version.DownloadCandidate(context.Background(), r, directory)
+}
+
+// Offline rules access; the same profile is shared by the foreground service.
+func GeneralRules(profile string) (string, error) {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, err := rulesManager(profile)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(struct {
+		Rules   general.Rules   `json:"rules"`
+		Presets []general.Group `json:"presets"`
+	}{m.Status().General.Rules, general.Presets})
+	return string(b), err
+}
+func SaveGeneralRules(profile, raw string) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	var r general.Rules
+	if err := json.Unmarshal([]byte(raw), &r); err != nil {
+		return err
+	}
+	m, err := rulesManager(profile)
+	if err != nil {
+		return err
+	}
+	return m.SetRules(r)
+}
+func rulesManager(profile string) (*modes.Manager, error) {
+	mu.Lock()
+	m := proxy
+	mu.Unlock()
+	if m != nil {
+		return m, nil
+	}
+	p, e := core.New(core.Config{})
+	if e != nil {
+		return nil, e
+	}
+	return modes.New(p, profile, "")
 }

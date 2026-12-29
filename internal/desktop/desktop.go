@@ -45,11 +45,6 @@ func New(hide, exit func()) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	if m.Status().Mode != "" {
-		if e = m.Start(); e != nil {
-			return nil, e
-		}
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{Proxy: p, Modes: m, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
 	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
