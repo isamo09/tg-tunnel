@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 	"sync"
@@ -26,62 +25,58 @@ type sample struct {
 	last, retry        time.Time
 }
 type selector struct {
-	mu          sync.Mutex
-	samples     map[strategyKey]sample
-	selections  map[route]int
-	preferred   map[route]string
-	lastChosen  map[route]string
-	lastExplore map[route]time.Time
-	mode        string
-	last        string
-	switches    int64
-	rate        float64
-	latency     float64
+	mu        sync.Mutex
+	samples   map[strategyKey]sample
+	preferred map[route]string
+	mode      string
+	last      string
+	switches  int64
+	rate      float64
+	latency   float64
 }
 
 func key(r route, s strategy) strategyKey { return strategyKey{r.dc, r.media, r.test, s.name} }
+
+// Framing tags do not change the upstream network route.
+func routeScope(r route) route { return route{dc: r.dc, media: r.media, test: r.test} }
 func (a *selector) ordered(r route, ss []strategy, now time.Time) []strategy {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := append([]strategy(nil), ss...)
-	if a.preferred == nil {
-		a.preferred = map[route]string{}
-		a.lastExplore = map[route]time.Time{}
+	r = routeScope(r)
+	out := make([]strategy, 0, len(ss))
+	manual := a.mode != "" && a.mode != "auto"
+	for _, s := range ss {
+		if !manual || s.matches(a.mode) {
+			out = append(out, s)
+		}
 	}
-	if a.lastExplore[r].IsZero() {
-		a.lastExplore[r] = now
+	if manual {
+		return out
 	}
 	preferred := a.preferred[r]
-	// Keep a working route stable. Explore at most once in five minutes per DC.
-	explore := !now.Before(a.lastExplore[r].Add(5 * time.Minute))
-	score := func(s strategy) float64 {
+	score := func(s strategy) int {
 		v := a.samples[key(r, s)]
 		if now.Before(v.retry) {
-			return -1e9 - v.retry.Sub(now).Seconds()
+			return -1000 - v.failures
 		}
-		if a.mode != "" && a.mode != "auto" && s.matches(a.mode) {
-			return 1e7
-		}
-		if explore && v.attempts == 0 {
-			return 1e6
+		if s.name == preferred {
+			return 1000
 		}
 		if v.failures > 0 {
-			return -100 - float64(v.failures)*35
+			return -v.failures
 		}
-		if v.attempts == 0 {
-			return -1
+		if v.attempts > 0 {
+			return 10
 		}
-		bonus := 0.0
-		if s.name == preferred {
-			bonus = 60
-		}
-		return 100 + bonus + math.Log1p(v.rate/1024)*12 - v.latency/120
+		return 0
 	}
 	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
-	if explore {
-		a.lastExplore[r] = now
-	}
 	return out
+}
+func (a *selector) sticky(r route, s strategy, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return (a.mode != "" && a.mode != "auto") || (a.preferred[routeScope(r)] == s.name && !now.Before(a.samples[key(r, s)].retry))
 }
 func (a *selector) observe(r route, s strategy, now time.Time, latency time.Duration, rate float64, failed bool) {
 	a.mu.Lock()
@@ -89,6 +84,7 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 	if a.samples == nil {
 		a.samples = map[strategyKey]sample{}
 	}
+	r = routeScope(r)
 	k := key(r, s)
 	v := a.samples[k]
 	v.attempts++
@@ -100,24 +96,20 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 			n = 5
 		}
 		v.retry = now.Add(time.Duration(1<<n) * 5 * time.Second)
-		if a.preferred[r] == s.name && v.failures >= 2 {
-			delete(a.preferred, r)
-		}
 	} else {
 		v.failures = 0
 		v.retry = time.Time{}
 		if a.preferred == nil {
 			a.preferred = map[route]string{}
-			a.lastExplore = map[route]time.Time{}
 		}
 		old := a.preferred[r]
-		if old == "" || old == s.name || a.samples[strategyKey{r.dc, r.media, r.test, old}].failures > 0 {
-			a.preferred[r] = s.name
-		} else {
-			prev := a.samples[strategyKey{r.dc, r.media, r.test, old}]
-			if rate > 0 && prev.rate > 0 && rate > prev.rate*1.6 {
-				a.preferred[r] = s.name
+		// A healthy route is not replaced by a noisy speed sample or a
+		// competing connection. Change only after failure or first success.
+		if (a.mode == "" || a.mode == "auto") && (old == "" || (old != s.name && a.samples[strategyKey{r.dc, r.media, r.test, old}].failures > 0)) {
+			if old != "" && old != s.name {
+				a.switches++
 			}
+			a.preferred[r] = s.name
 		}
 		if latency > 0 {
 			m := float64(latency.Milliseconds())
@@ -140,13 +132,6 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 func (a *selector) chosen(r route, s strategy) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.lastChosen == nil {
-		a.lastChosen = map[route]string{}
-	}
-	if old := a.lastChosen[r]; old != "" && old != s.name {
-		a.switches++
-	}
-	a.lastChosen[r] = s.name
 	if a.last != s.name {
 		a.rate = 0
 		a.latency = 0
@@ -162,10 +147,7 @@ func (a *selector) reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.samples = nil
-	a.selections = nil
 	a.preferred = nil
-	a.lastChosen = nil
-	a.lastExplore = nil
 	a.last = ""
 	a.switches = 0
 	a.rate = 0
@@ -299,7 +281,7 @@ func (w *trackedWire) finish(upstreamFailure bool) {
 	}
 	w.finished = true
 
-	if upstreamFailure {
+	if upstreamFailure && w.first.IsZero() {
 		w.a.observe(w.r, w.s, time.Now(), 0, 0, true)
 		return
 	}

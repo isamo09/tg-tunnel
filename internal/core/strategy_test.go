@@ -22,12 +22,12 @@ func TestStrategySelection(t *testing.T) {
 	a.observe(r, s[0], now, 100*time.Millisecond, 200000, true)
 	a.observe(r, s[1], now, 300*time.Millisecond, 100000, false)
 	a.observe(r, s[2], now, 100*time.Millisecond, 2000000, false)
-	if got := a.ordered(r, s, now)[0].name; got != "c" {
-		t.Fatalf("expected fastest c: %s", got)
-	}
-	a.observe(r, s[2], now, 0, 0, true)
 	if got := a.ordered(r, s, now)[0].name; got != "b" {
-		t.Fatalf("expected fallback b: %s", got)
+		t.Fatalf("expected stable b: %s", got)
+	}
+	a.observe(r, s[1], now, 0, 0, true)
+	if got := a.ordered(r, s, now)[0].name; got != "c" {
+		t.Fatalf("expected fallback c: %s", got)
 	}
 	if got := a.ordered(route{dc: 3}, s, now)[0].name; got != "a" {
 		t.Fatalf("DC isolation: %s", got)
@@ -39,10 +39,45 @@ func TestStrategySelection(t *testing.T) {
 			t.Fatal("baseline")
 		}
 	}
-	if a.ordered(r, s, now.Add(5*time.Minute))[0].name != "b" {
-		t.Fatal("periodic exploration")
+	if a.ordered(r, s, now.Add(5*time.Minute))[0].name != "a" {
+		t.Fatal("healthy route switched periodically")
 	}
 }
+func TestConfirmedRouteSwitchesOnlyOnFailure(t *testing.T) {
+	var a selector
+	r := route{dc: 2, tag: 0xef}
+	nextFrame := route{dc: 2, tag: 0xee}
+	now := time.Now()
+	ss := []strategy{{name: "host / DNS"}, {name: "host / IPv4"}}
+	a.observe(r, ss[0], now, time.Millisecond, 1000, false)
+	a.observe(nextFrame, ss[1], now, time.Millisecond, 10000000, false)
+	if a.ordered(nextFrame, ss, now)[0] != ss[0] {
+		t.Fatal("framing tag or rate caused a switch")
+	}
+	if !a.sticky(r, ss[0], now) {
+		t.Fatal("working route should not race alternatives")
+	}
+	a.observe(r, ss[0], now, 0, 0, true)
+	if a.ordered(r, ss, now)[0] != ss[1] {
+		t.Fatal("failure did not prioritize fallback")
+	}
+	a.observe(r, ss[1], now, time.Millisecond, 1000, false)
+	a.observe(r, ss[0], now.Add(time.Minute), time.Millisecond, 10000000, false)
+	if a.ordered(r, ss, now.Add(time.Hour))[0] != ss[1] {
+		t.Fatal("recovered alternate displaced working route")
+	}
+	_, switches, _, _ := a.snapshot()
+	if switches != 1 {
+		t.Fatalf("want exactly one confirmed switch, got %d", switches)
+	}
+	a.mode = "DNS"
+	a.observe(r, ss[0], now, 0, 0, true)
+	got := a.ordered(r, ss, now)
+	if len(got) != 1 || got[0] != ss[0] {
+		t.Fatal("manual selection ignored because of cooldown")
+	}
+}
+
 func TestStrategyCandidates(t *testing.T) {
 	p, e := New(Config{DCIPs: map[int]string{2: "149.154.167.220"}})
 	if e != nil {
@@ -127,9 +162,9 @@ func TestManualRoutePreference(t *testing.T) {
 	}
 	if e = p.SetRouteMode("IP"); e != nil {
 		t.Fatal(e)
-	} // no fixed IP: falls back to available variants
-	if len(p.selectRoute.ordered(r, p.strategies(r), time.Now())) == 0 {
-		t.Fatal("no fallback")
+	} // no fixed IP: strict selection must not silently fall back
+	if len(p.selectRoute.ordered(r, p.strategies(r), time.Now())) != 0 {
+		t.Fatal("unexpected fallback")
 	}
 	if e = p.SetRouteMode("invalid"); e == nil {
 		t.Fatal("accepted invalid preference")

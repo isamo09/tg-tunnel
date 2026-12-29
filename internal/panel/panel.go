@@ -210,6 +210,8 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 					http.Error(w, e.Error(), 400)
 					return
 				}
+			case "reconnect":
+				p.Reconnect()
 			case "tcp":
 				enabled, e := strconv.ParseBool(r.URL.Query().Get("enabled"))
 				if e != nil {

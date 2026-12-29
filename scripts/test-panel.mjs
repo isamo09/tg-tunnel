@@ -35,8 +35,10 @@ try{
  await evalJS("document.getElementById('diagnostics').open=true;document.getElementById('strategies').open=true");
  assert.equal(await evalJS("document.querySelector('.hero').getBoundingClientRect().height"),before,'hero stretched by debug accordion');
  await evalJS("document.getElementById('open-routes').click();document.querySelector('[data-route=IPv4]').click()");
- await sleep(500);
+ await sleep(2500);
  assert.equal(await evalJS("document.querySelector('[data-route=IPv4]').getAttribute('aria-pressed')"),'true');
+ assert.match(await evalJS("document.getElementById('route-current').textContent"),/Выбран: IPv4/);
+ assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.routeMode)"),'IPv4');
  await evalJS("document.getElementById('modal-close').click();document.getElementById('menu-button').click();document.getElementById('open-updates').click()");
  assert.equal(await evalJS("document.getElementById('updates-pane').hidden"),false);
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:780,deviceScaleFactor:1,mobile:true});

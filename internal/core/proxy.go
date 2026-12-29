@@ -74,7 +74,7 @@ type run struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	ln      net.Listener
-	clients map[net.Conn]struct{}
+	clients map[net.Conn]context.CancelFunc
 	wg      sync.WaitGroup
 }
 
@@ -120,7 +120,7 @@ func (p *Proxy) Start() error {
 		return e
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	r := &run{ctx: ctx, cancel: cancel, ln: ln, clients: map[net.Conn]struct{}{}}
+	r := &run{ctx: ctx, cancel: cancel, ln: ln, clients: map[net.Conn]context.CancelFunc{}}
 	p.run = r
 	// Keep the selected port on later start/stop cycles if available.
 	p.cfg.Port = ln.Addr().(*net.TCPAddr).Port
@@ -175,6 +175,19 @@ func (p *Proxy) SetTCPFallback(enabled bool) {
 		p.selectRoute.mu.Unlock()
 	}
 }
+
+// Reconnect closes existing sessions without changing the proxy address or secret.
+func (p *Proxy) Reconnect() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.run == nil {
+		return
+	}
+	for c, cancel := range p.run.clients {
+		cancel()
+		c.Close()
+	}
+}
 func (p *Proxy) ResetStrategies() { p.selectRoute.reset() }
 func (p *Proxy) record(e error) {
 	p.fail.Add(1)
@@ -199,7 +212,8 @@ func (p *Proxy) accept(r *run) {
 			c.Close()
 			continue
 		}
-		r.clients[c] = struct{}{}
+		clientCtx, cancel := context.WithCancel(r.ctx)
+		r.clients[c] = cancel
 		r.wg.Add(1)
 		p.total.Add(1)
 		p.active.Add(1)
@@ -207,8 +221,9 @@ func (p *Proxy) accept(r *run) {
 		go func() {
 			defer r.wg.Done()
 			defer c.Close()
+			defer cancel()
 			defer func() { p.mu.Lock(); delete(r.clients, c); p.mu.Unlock(); p.active.Add(-1) }()
-			if e := p.handle(r.ctx, c); e != nil && r.ctx.Err() == nil && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
+			if e := p.handle(clientCtx, c); e != nil && clientCtx.Err() == nil && !errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed) {
 				p.record(e)
 			}
 		}()
@@ -315,7 +330,7 @@ func (p *Proxy) handle(ctx context.Context, c net.Conn) error {
 	first := <-results
 	e = first.err
 	if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
-		t.finish(first.upstream && t.requested() && (!delivered.Load() || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))))
+		t.finish(first.upstream && t.requested() && !delivered.Load())
 	}
 	c.Close()
 	w.close()

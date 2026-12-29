@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.5.0]') && 'v0.5.0') || format('v0.6.1-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.6.1]') && 'v0.6.1') || format('v0.6.2-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -275,12 +275,14 @@ jobs:
           go get -tool golang.org/x/mobile/cmd/gobind@$version
           gomobile init
           gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
-      - name: Optional persistent Android signing key
+      - name: Prepare persistent Android signing key
         if: github.event_name != 'pull_request'
         env:
           KEYSTORE_B64: ${{ secrets.TG_ANDROID_KEYSTORE_B64 }}
+          EXPECTED_SIGNER: ${{ secrets.TG_ANDROID_SIGNER_SHA256 }}
         run: |
           if [[ -n "$KEYSTORE_B64" ]]; then
+            [[ "$EXPECTED_SIGNER" =~ ^[0-9a-f]{64}$ ]] || { echo "Missing expected Android certificate fingerprint"; exit 1; }
             umask 077
             printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/tg-signing.jks"
             echo "TG_SIGNING_STORE=$RUNNER_TEMP/tg-signing.jks" >> "$GITHUB_ENV"
@@ -292,19 +294,34 @@ jobs:
           TG_SIGNING_PASSWORD: ${{ secrets.TG_ANDROID_STORE_PASSWORD }}
           TG_SIGNING_ALIAS: ${{ secrets.TG_ANDROID_KEY_ALIAS }}
           TG_SIGNING_KEY_PASSWORD: ${{ secrets.TG_ANDROID_KEY_PASSWORD }}
-        run: gradle --no-daemon :app:assembleDebug
+        run: |
+          if [[ -n "${TG_SIGNING_STORE:-}" ]]; then
+            gradle --no-daemon :app:assembleRelease
+            echo "TG_APK=android/app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          else
+            gradle --no-daemon :app:assembleDebug
+            echo "TG_APK=android/app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          fi
       - name: Verify APK and compare previous release signature
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_SIGNER: ${{ secrets.TG_ANDROID_SIGNER_SHA256 }}
         shell: bash
         run: |
           set -euo pipefail
-          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          apk="$TG_APK"
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
           "$signer" verify --print-certs "$apk" > android/APK-VERIFICATION.txt
           "$aapt" dump badging "$apk" | sed -n '1p' >> android/APK-VERIFICATION.txt
-          if [[ -n "${TG_SIGNING_STORE:-}" ]]; then echo 'Signing: persistent owner key' >> android/APK-VERIFICATION.txt; else echo 'Signing: temporary debug key; upgrades across CI runs are NOT guaranteed' >> android/APK-VERIFICATION.txt; fi
+          if [[ -n "${TG_SIGNING_STORE:-}" ]]; then
+            actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' android/APK-VERIFICATION.txt)
+            [[ "$actual" == "$EXPECTED_SIGNER" ]] || { echo "Android signing certificate mismatch"; exit 1; }
+            echo 'Signing: persistent owner key, certificate pinned and verified' >> android/APK-VERIFICATION.txt
+            echo 'TG_APK_PUBLISH=true' >> "$GITHUB_ENV"
+          else
+            echo 'Signing: temporary debug key; APK excluded from release and update channel' >> android/APK-VERIFICATION.txt
+          fi
           prior=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 30 --json tagName,isDraft,isPrerelease --jq '[.[] | select(.isDraft == false)] | group_by(.isPrerelease) | .[] | .[0].tagName' | grep -Fxv "$TG_VERSION" || true)
           if [[ -z "$prior" ]]; then echo "No previous APK available for comparison" >> android/APK-VERIFICATION.txt; fi
           while IFS= read -r prior; do
@@ -342,14 +359,24 @@ jobs:
         run: |
           mkdir -p package release-files
           cp android/app/libs/mobile.aar package/tg-tunnel-mobile.aar
-          cp android/app/build/outputs/apk/debug/app-debug.apk package/tg-tunnel-debug.apk
+          if [[ "${TG_APK_PUBLISH:-}" == true ]]; then
+            cp "$TG_APK" package/tg-tunnel-debug.apk
+            cp "$TG_APK" release-files/tg-tunnel-android.apk
+          fi
           cp LICENSE README.md package/
           cp android/README.md package/ANDROID-README.md
           cp android/APK-VERIFICATION.txt package/
           cp android/APK-VERIFICATION.txt release-files/tg-tunnel-android-verification.txt
           cp -r licenses package/
-          cp package/*.apk package/*.aar release-files/
+          cp package/*.aar release-files/
+          if [[ "${TG_APK_PUBLISH:-}" == true ]]; then cp package/*.apk release-files/; fi
           (cd package && zip -qr ../release-files/tg-tunnel-android.zip .)
+      - uses: actions/upload-artifact@v4
+        if: env.TG_APK_PUBLISH != 'true'
+        with:
+          name: android-test-only-incompatible-signature
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: tg-tunnel-android
@@ -358,7 +385,7 @@ jobs:
 
   release:
     if: always() && needs.desktop.result == 'success' && needs.linux-gui.result == 'success' && needs.android.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
-    needs: [desktop, linux-gui, android]
+    needs: [desktop, linux-gui, android, apple]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -371,13 +398,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ANDROID_RESULT: ${{ needs.android.result }}
+          MAC_RESULT: ${{ needs.apple.outputs.mac }}
+          IOS_RESULT: ${{ needs.apple.outputs.ios }}
         shell: bash
         run: |
           set -euo pipefail
           tag="$TG_VERSION"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid release version"; exit 1; }
+          # Never publish temporary debug APKs from CI test artifacts.
+          rm -f release/app-debug.apk
           (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
-          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI attached separately\n- Android: %s\n- iOS library: separate job; attached when available\n\n' "$ANDROID_RESULT" > notes.md
+          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
           release_flags=(--prerelease)
           if [[ "$tag" != *-* ]]; then release_flags=(--latest); fi
@@ -387,55 +418,3 @@ jobs:
           else
             gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md "${release_flags[@]}"
           fi
-
-  attach-ios:
-    concurrency:
-      group: apple-attach-${{ github.run_id }}
-      cancel-in-progress: false
-    if: always() && needs.release.result == 'success' && needs.apple.outputs.ios == 'success'
-    needs: [release, apple]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: tg-tunnel-ios-library
-          path: ios
-      - name: Attach iOS separately
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd ios
-          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt
-          sed -i '/  tg-tunnel-ios-library.zip$/d' SHA256SUMS.txt
-          sha256sum tg-tunnel-ios-library.zip >> SHA256SUMS.txt
-          gh release upload "$TG_VERSION" tg-tunnel-ios-library.zip SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
-
-  attach-mac:
-    if: always() && needs.release.result == 'success' && needs.apple.outputs.mac == 'success'
-    needs: [release, apple]
-    concurrency:
-      group: apple-attach-${{ github.run_id }}
-      cancel-in-progress: false
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: tg-tunnel-desktop-macos
-          path: mac
-      - name: Attach native macOS desktop
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd mac
-          gh release download "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS.txt
-          sed -i '/  tg-tunnel-desktop-darwin-/d' SHA256SUMS.txt
-          sha256sum tg-tunnel-desktop-darwin-* >> SHA256SUMS.txt
-          gh release upload "$TG_VERSION" tg-tunnel-desktop-darwin-* SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber

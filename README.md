@@ -264,3 +264,10 @@ debug не требуется; приложение iOS пока не реали
 ### Нативная GUI-сборка из исходников
 
 Windows: `go build -ldflags="-H windowsgui" -o tg-tunnel.exe ./cmd/tg-tray`. Linux: установите dev-пакеты GTK3 и WebKitGTK, затем `PKG_CONFIG="$PWD/scripts/pkg-config-webkit" CGO_ENABLED=1 go build -tags desktop -o tg-tunnel ./cmd/tg-tray`. macOS: Xcode Command Line Tools и `CGO_ENABLED=1 go build -tags desktop -o tg-tunnel ./cmd/tg-tray`.
+
+
+### Подпись Android и маршруты (v0.6.1)
+
+Владелец репозитория один раз запускает `scripts/setup-android-signing.ps1` после `gh auth login`, с существующим ключом при наличии (параметры `-ExistingKeystore` и `-ExistingAlias`). Скрипт сохраняет ключ локально, передаёт его в секреты Actions и фиксирует SHA-256 сертификата. Сборка release APK проверяет отпечаток, сохраняет applicationId и повышает versionCode. Без ключа debug APK остаётся только тестовым артефактом Actions и не входит в релиз. Файл tg-tunnel-debug.apk в подписанном релизе — совместимое старое имя для механизма обновления, а tg-tunnel-android.apk — тот же release APK. Если старый APK был подписан временным ключом CI, обновление поверх него невозможно без исходного ключа. Никогда не публикуйте приватный ключ.
+
+Маршрут выбирается через меню ⋮. Ручной режим не переключается на другие стратегии; IP-варианты требуют настроенного DC IP. Кнопка «Переподключить сейчас» закрывает старые соединения, сохраняя адрес и порт прокси; Telegram самостоятельно создаёт новые. Автоматический режим сохраняет подтверждённый маршрут для каждого DC и меняет его после ошибок установления связи, а не случайных скачков пропускной способности.

@@ -86,8 +86,9 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 		}()
 	}
 	if len(choices) == 0 {
-		return nil, "", fmt.Errorf("no upstream routes")
+		return nil, "", fmt.Errorf("DC%d: selected route %s is unavailable", r.dc, p.RouteMode())
 	}
+	sticky := p.selectRoute.sticky(r, choices[0], time.Now())
 	launch()
 	timer := time.NewTicker(1200 * time.Millisecond)
 	defer timer.Stop()
@@ -98,7 +99,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 			cleanup(active)
 			return nil, "", fmt.Errorf("DC%d upstream unavailable: %w", r.dc, ctx.Err())
 		case <-timer.C:
-			if active < 2 && next < len(choices) {
+			if !sticky && active < 2 && next < len(choices) {
 				launch()
 			}
 		case res := <-results:
@@ -108,6 +109,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 				p.selectRoute.chosen(r, res.s)
 				return &trackedWire{wire: res.w, a: &p.selectRoute, r: r, s: res.s, since: res.started}, res.kind, nil
 			}
+			sticky = false
 			last = res.err
 			if ctx.Err() == nil {
 				p.selectRoute.observe(r, res.s, time.Now(), 0, 0, true)

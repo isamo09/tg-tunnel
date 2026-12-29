@@ -50,6 +50,12 @@ try {
             if ($proc.ExitCode -ne 0) { throw "Failed to save $Name" }
         } finally { $proc.Dispose() }
     }
+    # Pin the public certificate fingerprint; no private key material is printed.
+    $cert = Join-Path $Dir 'signer-public.der'
+    & keytool -exportcert -keystore $Key -storepass:env TG_KEY_PASS -alias $Alias -file $cert
+    if ($LASTEXITCODE -ne 0) { throw 'Certificate export failed' }
+    $fingerprint = (Get-FileHash -Algorithm SHA256 $cert).Hash.ToLowerInvariant()
+    Set-TunnelSecret TG_ANDROID_SIGNER_SHA256 $fingerprint
     Set-TunnelSecret TG_ANDROID_KEYSTORE_B64 ([Convert]::ToBase64String([IO.File]::ReadAllBytes($Key)))
     Set-TunnelSecret TG_ANDROID_STORE_PASSWORD $env:TG_KEY_PASS
     Set-TunnelSecret TG_ANDROID_KEY_ALIAS $Alias
