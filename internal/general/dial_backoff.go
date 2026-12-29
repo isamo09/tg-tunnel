@@ -1,0 +1,45 @@
+package general
+
+import (
+	"sync"
+	"time"
+)
+
+// endpointBackoff is scoped to one running service. Repeated TCP connection
+// timeouts to an identical IP:port temporarily suppress fresh attempts. A
+// success or a service restart clears the history. No DNS, route or TLS change.
+type endpointBackoff struct {
+	mu sync.Mutex
+	entries map[string]endpointFailure
+}
+type endpointFailure struct {
+	count int
+	last, until time.Time
+}
+func (b *endpointBackoff) blocked(address string, now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return now.Before(b.entries[address].until)
+}
+func (b *endpointBackoff) timeout(address string, now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.entries==nil {b.entries=make(map[string]endpointFailure)}
+	e,exists:=b.entries[address]
+	if !exists && len(b.entries)>=256 {
+		for k:=range b.entries {delete(b.entries,k);break}
+	}
+	if now.Sub(e.last)>30*time.Second {e.count=0}
+	// Concurrent failures already inside the window do not extend it.
+	if !now.Before(e.until) {
+		if e.count<4 {e.count++}
+		if e.count>=2 {e.until=now.Add((3*time.Second)<<uint(e.count-2))}
+	}
+	e.last=now
+	b.entries[address]=e
+}
+func (b *endpointBackoff) success(address string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.entries,address)
+}

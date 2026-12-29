@@ -95,3 +95,20 @@ func TestTLSProbeGlobalLimit(t *testing.T) {
 		if (i<12)!=(token!=0) {t.Fatalf("unexpected probe %d: %d",i,token)}
 	}
 }
+
+func TestRepeatedFailedTLSProbeBackoff(t *testing.T) {
+	var a autoRoutes
+	now:=time.Now()
+	a.pick("test.example")
+	for i,seconds:=range []int{8,16,32,64,64}{
+		token:=a.claimProbe("test.example",now)
+		if token==0{t.Fatalf("probe %d not granted",i)}
+		a.finishProbe("test.example",token,true,now)
+		if a.claimProbe("test.example",now.Add(time.Duration(seconds-1)*time.Second))!=0{t.Fatalf("probe %d repeated too soon",i)}
+		now=now.Add(time.Duration(seconds)*time.Second)
+	}
+	token:=a.claimProbe("test.example",now)
+	if token==0 {t.Fatal("probe not granted after max backoff")}
+	a.finishProbe("test.example",token,false,now)
+	if a.claimProbe("test.example",now)==0 {t.Fatal("confirmed success did not reset cooldown")}
+}

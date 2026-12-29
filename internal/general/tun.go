@@ -16,12 +16,18 @@ import (
 // serverName reads the hostname only from a complete, ordinary TLS ClientHello.
 // Unknown/encrypted names are not guessed.
 func serverName(b []byte) string {
-	if len(b) < 43 || b[0] != 22 || b[5] != 1 {
-		return ""
+	name, _ := serverNameOffset(b)
+	return name
+}
+
+// Return the hostname and its exact byte offset in the record.
+func serverNameOffset(b []byte) (string, int) {
+	if len(b) < 43 || b[0] != 22 || b[1] != 3 || b[5] != 1 || !singleClientHello(b) {
+		return "", 0
 	}
 	p := b[9:]
 	if len(p) < 35 {
-		return ""
+		return "", 0
 	}
 	i := 34
 	skip := func(n int) bool {
@@ -32,35 +38,35 @@ func serverName(b []byte) string {
 		return true
 	}
 	if !skip(1+int(p[i])) || i+2 > len(p) {
-		return ""
+		return "", 0
 	}
 	if !skip(2+int(binary.BigEndian.Uint16(p[i:]))) || i >= len(p) {
-		return ""
+		return "", 0
 	}
 	if !skip(1+int(p[i])) || i+2 > len(p) {
-		return ""
+		return "", 0
 	}
 	end := i + 2 + int(binary.BigEndian.Uint16(p[i:]))
 	i += 2
 	if end > len(p) {
-		return ""
+		return "", 0
 	}
 	for i+4 <= end {
 		typ := binary.BigEndian.Uint16(p[i:])
 		n := int(binary.BigEndian.Uint16(p[i+2:]))
 		i += 4
 		if i+n > end {
-			return ""
+			return "", 0
 		}
 		if typ == 0 && n >= 5 && p[i+2] == 0 {
 			l := int(binary.BigEndian.Uint16(p[i+3:]))
 			if l > 0 && l <= n-5 {
-				return string(p[i+5 : i+5+l])
+				return string(p[i+5 : i+5+l]), 9+i+5
 			}
 		}
 		i += n
 	}
-	return ""
+	return "", 0
 }
 // After an unsuccessful TCP dial the client's first record is usually already
 // queued. A short bounded read identifies the failed HTTPS destination without
@@ -112,6 +118,12 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.total.Add(1)
 	defer p.active.Add(-1)
 	_, port, _ := net.SplitHostPort(address)
+	if network=="tcp" && r.dialBackoff.blocked(address,time.Now()) {
+		p.tcpDialDeferred.Add(1)
+		// Avoid instant reconnect loops while respecting the service stop.
+		select {case <-r.ctx.Done():case <-time.After(time.Second):}
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
 	remote, e := dial(ctx, network, address)
 	cancel()
@@ -122,6 +134,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				var ne net.Error
 				if errors.As(e,&ne) && ne.Timeout() {
 					p.tcpDialTimeouts.Add(1)
+					r.dialBackoff.timeout(address,time.Now())
 					if port=="443" {
 						if name:=failedDialName(c); name!="" {err=fmt.Errorf("%s: %w",name,err)}
 					}
@@ -138,6 +151,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		}
 		return
 	}
+	if network=="tcp" {r.dialBackoff.success(address)}
 	defer func() { remote.Close(); r.remove(remote) }()
 	if !r.add(remote) {
 		return
@@ -214,7 +228,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				completeHello = hello[5] == 1
 				if name := serverName(hello); name != "" {
 					p.tlsNames.Add(1)
-					host = name
+					host = strings.ToLower(name)
 				}
 				selected = selected || rules.Matches(host)
 			}

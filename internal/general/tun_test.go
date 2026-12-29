@@ -2,6 +2,8 @@ package general
 
 import (
 	"crypto/tls"
+	"bytes"
+	"bufio"
 	"context"
 	"io"
 	"net"
@@ -219,4 +221,32 @@ func TestFailedTCPDialName(t *testing.T) {
 	defer b.Close()
 	go tls.Client(a,&tls.Config{ServerName:"www.youtube.com"}).Handshake()
 	if name:=failedDialName(b);name!="www.youtube.com"{t.Fatalf("unexpected name: %q",name)}
+}
+
+func TestTLSCutInsideRealServerName(t *testing.T) {
+	a,b:=net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	go tls.Client(a,&tls.Config{ServerName:"www.youtube.com"}).Handshake()
+	b.SetReadDeadline(time.Now().Add(time.Second))
+	h:=make([]byte,5)
+	if _,err:=io.ReadFull(b,h);err!=nil {t.Fatal(err)}
+	n:=int(h[3])<<8|int(h[4])
+	payload:=make([]byte,n)
+	if _,err:=io.ReadFull(b,payload);err!=nil{t.Fatal(err)}
+	record:=append(h,payload...)
+	name,off:=serverNameOffset(record)
+	if name!="www.youtube.com"||off<5||off+len(name)>len(record)||string(record[off:off+len(name)])!=name{
+		t.Fatalf("invalid hostname offset %q %d",name,off)
+	}
+	for _,tech:=range []string{"records","records+split"} {
+		var out bytes.Buffer
+		_,modified,err:=firstTLS(bufio.NewReader(bytes.NewReader(record)),&out,tech)
+		if err!=nil||!modified {t.Fatalf("%s: %v %v",tech,modified,err)}
+		wire:=out.Bytes()
+		cut:=int(wire[3])<<8|int(wire[4])
+		if cut+5<=off||cut+5>=off+len(name){t.Fatalf("%s split not inside name: %d",tech,cut+5)}
+		joined:=append(append([]byte(nil),wire[5:5+cut]...),wire[10+cut:]...)
+		if !bytes.Equal(joined,payload){t.Fatalf("%s altered handshake bytes",tech)}
+	}
 }

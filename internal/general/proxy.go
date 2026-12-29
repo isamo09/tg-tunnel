@@ -193,6 +193,7 @@ type Stats struct {
 	DNSErrors int64 `json:"dnsErrors"`
 	LastDNSError string `json:"lastDNSError,omitempty"`
 	TCPDialTimeouts int64 `json:"tcpDialTimeouts"`
+	TCPDialDeferred int64 `json:"tcpDialDeferred"`
 	TLSRetries int64 `json:"tlsRetries"`
 	TLSRecovered int64 `json:"tlsRecovered"`
 	TLSRetrySuppressed int64 `json:"tlsRetrySuppressed"`
@@ -219,7 +220,7 @@ type Proxy struct {
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
 	udp443, tlsNames, selectedNoTLS                              atomic.Int64
 	udp443Replies, tcpFallbackPackets, dnsErrors                atomic.Int64
-	tcpDialTimeouts, tlsRetries, tlsRecovered, tlsRetrySuppressed, tlsFirstFailures atomic.Int64
+	tcpDialTimeouts, tcpDialDeferred, tlsRetries, tlsRecovered, tlsRetrySuppressed, tlsFirstFailures atomic.Int64
 	lastTCPTimeout, lastTLSFailure atomic.Pointer[string]
 	lastDNSError                                                atomic.Pointer[string]
 	preferTCP                                                  atomic.Bool
@@ -228,6 +229,7 @@ type Proxy struct {
 	tunTCP, tunUDP                                              chan struct{}
 }
 type running struct {
+	dialBackoff endpointBackoff
 	servers []*http.Server
 	ctx     context.Context
 	cancel  context.CancelFunc
@@ -285,7 +287,7 @@ func (p *Proxy) Status() Stats {
 	lastTCP,lastTLS:="",""
 	if v:=p.lastTCPTimeout.Load();v!=nil{lastTCP=*v}
 	if v:=p.lastTLSFailure.Load();v!=nil{lastTLS=*v}
-	return Stats{LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	return Stats{LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
@@ -638,6 +640,13 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 		return len(b), false, all(w, b)
 	}
 	cut := size / 2
+	// Modern ClientHello can carry large key shares after the SNI extension.
+	// Split inside the actual hostname when it is present rather than assuming
+	// the midpoint lies in it. Record payload bytes and their order are unchanged.
+	if name,offset:=serverNameOffset(b);len(name)>1 {
+		candidate:=offset-5+len(name)/2
+		if candidate>0 && candidate<size {cut=candidate}
+	}
 	if tech == "split" {
 		if e = all(w, b[:5+cut]); e == nil {
 			e = all(w, b[5+cut:])

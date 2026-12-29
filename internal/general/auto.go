@@ -18,6 +18,7 @@ type routeHistory struct {
 	changed          time.Time
 	probeToken uint64
 	probeUntil, probeCooldown time.Time
+	probeMisses int
 }
 type autoRoutes struct {
 	mu                            sync.Mutex
@@ -60,6 +61,8 @@ func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
 	if success {
 		a.successes++
 		h.failures = 0
+		h.probeMisses=0
+		h.probeCooldown=time.Time{}
 	} else {
 		a.failures++
 		h.failures++
@@ -197,6 +200,8 @@ func (a *autoRoutes) confirmedFallback(host, failed, next string, latency time.D
 		}
 	}
 	h.failures = 0
+	h.probeMisses=0
+	h.probeCooldown=time.Time{}
 	a.hosts[host] = h
 	a.successes++
 	a.last = next
@@ -236,7 +241,13 @@ func (a *autoRoutes) finishProbe(host string, token uint64, failed bool, now tim
 	if !ok || token == 0 || h.probeToken != token { return }
 	h.probeToken = 0
 	h.probeUntil = time.Time{}
-	if failed { h.probeCooldown = now.Add(8*time.Second) }
+	if failed {
+		if h.probeMisses<4 {h.probeMisses++}
+		h.probeCooldown=now.Add((8*time.Second)<<uint(h.probeMisses-1))
+	} else {
+		h.probeMisses=0
+		h.probeCooldown=time.Time{}
+	}
 	a.hosts[host] = h
 }
 
