@@ -178,6 +178,25 @@ func TestPacketRoundTripAndStop(t *testing.T) {
 	if p.Status().Modified == 0 {
 		t.Fatal("TLS rule was not exercised")
 	}
+    // The same HTTPS request must work with no matching host/IP rule and
+    // must not increase the modified counter.
+    modified := p.Status().Modified
+    if e = p.SetRules(general.Rules{Technique:"auto"}); e != nil { t.Fatal(e) }
+    directCtx, directCancel := context.WithTimeout(ctx,5*time.Second)
+    defer directCancel()
+    directTCP,e:=gonet.DialTCPWithBind(directCtx,client,tcpip.FullAddress{},addr,header.IPv4ProtocolNumber)
+    if e!=nil { t.Fatal(e) }
+    defer directTCP.Close()
+    directTCP.SetDeadline(time.Now().Add(4*time.Second))
+    directTLS:=tls.Client(directTCP,&tls.Config{RootCAs:roots,ServerName:name})
+    defer directTLS.Close()
+    if e=req.Write(directTLS);e!=nil { t.Fatalf("unlisted TLS request: %v",e) }
+    directResp,e:=http.ReadResponse(bufio.NewReader(directTLS),req)
+    if e!=nil { t.Fatal(e) }
+    directBody,e:=io.ReadAll(directResp.Body)
+    directResp.Body.Close()
+    if e!=nil || string(directBody)!="https-ok" { t.Fatalf("unlisted HTTPS: %q %v",directBody,e) }
+    if p.Status().Modified!=modified { t.Fatal("unlisted TLS was modified") }
 	u, e := net.ListenUDP("udp4", &net.UDPAddr{IP: host})
 	if e != nil {
 		t.Fatal(e)

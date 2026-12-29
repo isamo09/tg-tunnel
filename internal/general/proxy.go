@@ -171,6 +171,7 @@ type Stats struct {
 	Errors    int64  `json:"errors"`
 	LastError string `json:"lastError,omitempty"`
 	Rules     Rules  `json:"rules"`
+	Route RouteStats `json:"route"`
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
@@ -221,6 +222,9 @@ func (p *Proxy) SetRules(r Rules) error {
 		return e
 	}
 	p.mu.Lock()
+	if p.rules.Technique != r.Technique {
+		p.routes.reset()
+	}
 	p.rules = r
 	p.mu.Unlock()
 	return nil
@@ -232,8 +236,10 @@ func (p *Proxy) Status() Stats {
 	if v := p.lastError.Load(); v != nil {
 		last = *v
 	}
-	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules}
+	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
+func (p *Proxy) ResetRoutes() { p.routes.reset() }
+
 func (p *Proxy) recordError(e error) {
 	p.errors.Add(1)
 	if e != nil {
@@ -460,9 +466,15 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 	go func() {
 		defer func() { done <- struct{}{} }()
 		var n int64
+		if selected && rules.Technique == "direct" {
+			p.routes.manual("direct")
+		}
 		if selected && rules.Technique != "direct" {
 			client.SetReadDeadline(time.Now().Add(12 * time.Second))
 			tech := rules.Technique
+			if tech != "auto" {
+				p.routes.manual(tech)
+			}
 			if tech == "auto" {
 				if hdr, err := b.Reader.Peek(5); err == nil && hdr[0] == 22 && hdr[1] == 3 {
 					size := int(binary.BigEndian.Uint16(hdr[3:5]))

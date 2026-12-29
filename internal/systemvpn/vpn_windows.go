@@ -27,6 +27,11 @@ func defaultInterface(prefix string) (*net.Interface, error) {
 	return net.InterfaceByIndex(i)
 }
 func underlying() (path, error) {
+	// Wintun and route installation require an elevated token, not merely
+	// membership in Administrators. Check before touching the network.
+	if !windows.GetCurrentProcessToken().IsElevated() {
+		return path{}, fmt.Errorf("Локальный VPN требует прав администратора Windows. Закройте TG Tunnel (включая трей), запустите EXE от имени администратора или отключите системный TUN для режима HTTP-прокси")
+	}
 	v4, e := defaultInterface("0.0.0.0/0")
 	if e != nil {
 		return path{}, e

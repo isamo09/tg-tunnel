@@ -16,8 +16,11 @@ type routeHistory struct {
 	changed          time.Time
 }
 type autoRoutes struct {
-	mu    sync.Mutex
-	hosts map[string]routeHistory
+	mu                            sync.Mutex
+	hosts                         map[string]routeHistory
+	last                          string
+	switches, successes, failures int64
+	latency                       float64
 }
 
 func (a *autoRoutes) pick(host string) string {
@@ -36,6 +39,10 @@ func (a *autoRoutes) pick(host string) string {
 	}
 	h := a.hosts[host]
 	a.hosts[host] = h
+	if a.last != techniques[h.choice] {
+		a.latency = 0
+	}
+	a.last = techniques[h.choice]
 	return techniques[h.choice]
 }
 func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
@@ -46,16 +53,58 @@ func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
 		return
 	}
 	if success {
+		a.successes++
 		h.failures = 0
 	} else {
+		a.failures++
 		h.failures++
 		if h.failures >= 2 && (h.changed.IsZero() || now.Sub(h.changed) >= 15*time.Second) {
 			h.choice = (h.choice + 1) % len(techniques)
+			a.switches++
 			h.failures = 0
 			h.changed = now
 		}
 	}
 	a.hosts[host] = h
+}
+
+// RouteStats describes observed TLS responses, not successful HTTPS transactions.
+type RouteStats struct {
+	Last      string  `json:"last"`
+	Switches  int64   `json:"switches"`
+	Successes int64   `json:"successes"`
+	Failures  int64   `json:"failures"`
+	Hosts     int     `json:"hosts"`
+	Latency   float64 `json:"latency"`
+}
+
+func (a *autoRoutes) snapshot() RouteStats {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return RouteStats{Last: a.last, Switches: a.switches, Successes: a.successes, Failures: a.failures, Hosts: len(a.hosts), Latency: a.latency}
+}
+
+func (a *autoRoutes) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.hosts = nil
+	a.last = ""
+	a.switches, a.successes, a.failures = 0, 0, 0
+	a.latency = 0
+}
+
+func (a *autoRoutes) measured(choice string, latency time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.last == choice {
+		a.latency = float64(latency.Milliseconds())
+	}
+}
+
+func (a *autoRoutes) manual(choice string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.last = choice
 }
 
 type tlsProbe struct {
@@ -79,6 +128,7 @@ func (p *tlsProbe) observe() {
 		return
 	}
 	p.reported = true
+	p.routes.measured(p.choice, time.Since(p.began))
 	p.routes.report(p.host, p.choice, p.first == 22 || p.first == 23, time.Now())
 }
 func (p *tlsProbe) Read(b []byte) (int, error) {

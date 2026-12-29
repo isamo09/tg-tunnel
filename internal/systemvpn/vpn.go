@@ -158,6 +158,7 @@ func (s *Session) Close() {
 		active = false
 	})
 }
+func (s *Session) Packets() (int64, int64) { return s.core.Packets() }
 func (s *Session) Error() string { return s.core.Error() }
 func (s *Session) Running() bool {
 	select {

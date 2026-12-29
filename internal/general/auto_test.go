@@ -35,3 +35,17 @@ func TestAutoRouteStickyAndCooldown(t *testing.T) {
 		t.Fatal("success/host isolation lost")
 	}
 }
+
+func TestAutoRouteDiagnosticsAndReset(t *testing.T) {
+ var r autoRoutes
+ now:=time.Now()
+ route:=r.pick("example.org")
+ r.report("example.org",route,false,now)
+ r.report("example.org",route,false,now)
+ route=r.pick("example.org")
+ r.report("example.org",route,true,now)
+ r.measured(route,20*time.Millisecond)
+ if s:=r.snapshot(); s.Last!="split" || s.Switches!=1 || s.Successes!=1 || s.Failures!=2 || s.Hosts!=1 || s.Latency!=20 { t.Fatalf("bad diagnostics: %+v",s) }
+ r.reset()
+ if s:=r.snapshot();s!=(RouteStats{}) { t.Fatalf("reset did not clear: %+v",s) }
+}

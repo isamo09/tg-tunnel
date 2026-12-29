@@ -96,3 +96,29 @@ func TestTunnelUDPDirect(t *testing.T) {
 		t.Fatalf("UDP echo: %q %v", data, e)
 	}
 }
+
+// A short non-TLS request must not be held waiting for a TLS header.
+func TestTunnelShortDirectRequest(t *testing.T) {
+ p, e := New(0, Defaults())
+ if e != nil { t.Fatal(e) }
+ if e = p.Start(); e != nil { t.Fatal(e) }
+ defer p.Stop()
+ l, e := net.Listen("tcp", "127.0.0.1:0")
+ if e != nil { t.Fatal(e) }
+ defer l.Close()
+ go func() {
+  c, e := l.Accept()
+  if e != nil { return }
+  defer c.Close()
+  b := make([]byte, 1)
+  if _, e = io.ReadFull(c,b); e==nil { _,_ = c.Write(b) }
+ }()
+ a,b:=net.Pipe()
+ defer a.Close()
+ go p.ForwardTCP(b,l.Addr().String(),false)
+ a.SetDeadline(time.Now().Add(650*time.Millisecond))
+ if _,e=a.Write([]byte("x"));e!=nil { t.Fatal(e) }
+ data:=make([]byte,1)
+ if _,e=io.ReadFull(a,data);e!=nil || string(data)!="x" { t.Fatalf("direct short request: %q %v",data,e) }
+ if st:=p.Status();st.Direct!=1 || st.Modified!=0 { t.Fatalf("unexpected direct stats: %+v",st) }
+}

@@ -32,6 +32,7 @@ type App struct {
 	cancel     context.CancelFunc
 	vpnMu      sync.Mutex
 	vpn        *systemvpn.Session
+	vpnStartError string
 }
 
 func New(hide, exit func()) (*App, error) {
@@ -85,21 +86,27 @@ func (a *App) State() panel.DesktopState {
 	defer a.mu.Unlock()
 	a.vpnMu.Lock()
 	s := a.vpn
+	vpnError := a.vpnStartError
 	a.vpnMu.Unlock()
-	vpnActive, vpnError := false, ""
+	vpnActive := false
+	var rx, tx int64
 	if s != nil {
 		vpnActive = s.Running()
 		vpnError = s.Error()
+		rx, tx = s.Packets()
 	}
-	return panel.DesktopState{VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+	return panel.DesktopState{VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, VPNPackets: fmt.Sprintf("%d / %d", rx, tx), Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
 }
 func (a *App) startVPN() error {
 	s, e := systemvpn.Start(a.Modes.General)
+	a.vpnMu.Lock()
 	if e != nil {
+		a.vpnStartError = e.Error()
+		a.vpnMu.Unlock()
 		return e
 	}
-	a.vpnMu.Lock()
 	a.vpn = s
+	a.vpnStartError = ""
 	a.vpnMu.Unlock()
 	// Existing outbound connections predate interface binding; reconnect once.
 	a.Proxy.Reconnect()
@@ -129,6 +136,11 @@ func (a *App) SetSystemVPN(enabled bool) error {
 			return e
 		}
 		a.cfg = c
+		if !enabled {
+			a.vpnMu.Lock()
+			a.vpnStartError = ""
+			a.vpnMu.Unlock()
+		}
 		return nil
 	})
 }

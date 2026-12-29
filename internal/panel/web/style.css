@@ -41,3 +41,8 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .port-grid input{width:100%;background:#101722;color:#ebeff6;padding:10px;border:1px solid var(--line);border-radius:9px;user-select:text;-webkit-user-select:text;font:inherit}
 #background-vpn{color:var(--accent);margin-bottom:10px;font-size:12px}
 @media(prefers-reduced-motion:reduce){.dashboard.mode-enter,.ring.pending:after,.ring.pending button{animation:none!important}}
+
+#general-rules>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:10px}#general-rules>summary::-webkit-details-marker{display:none}#general-rules>summary h2{flex:1;margin:0}#general-rules>summary .chevron{transition:transform .2s}#general-rules:not([open])>summary .chevron{transform:rotate(-90deg)}
+
+#native-routing>summary{font-weight:650;cursor:pointer;margin:10px 0}#native-routing>button{margin-top:8px}
+#general-rules[open]>summary .chevron{transform:rotate(225deg)}

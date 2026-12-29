@@ -164,7 +164,12 @@ func TestGeneralModeAPI(t *testing.T) {
 	call("api/start", "", true, 200)
 	call("api/general", `{"groups":["YouTube"],"custom":["*.example.org"],"technique":"records"}`, true, 200)
 	call("api/general", `{"groups":[],"custom":["http://not-a-rule"],"technique":"records"}`, true, 400)
-	call("api/strategy?action=select&mode=IPv4", "", true, 409)
+	call("api/strategy?action=select&mode=IPv4", "", true, 400)
+ call("api/strategy?action=select&mode=direct&profile=telegram", "", true, 409)
+ call("api/strategy?action=select&mode=split&profile=general", "", false, 403)
+ call("api/strategy?action=select&mode=split&profile=general", "", true, 200)
+ if rules:=m.Status().General.Rules; rules.Technique!="split" || len(rules.Custom)!=1 || rules.Custom[0]!="*.example.org" { t.Fatalf("route changed rules: %+v",rules) }
+ call("api/strategy?action=reset&profile=general", "", true, 200)
 	call("api/keep-general?enabled=false", "", true, 200)
 	call("api/mode?mode=telegram", "", true, 200)
 	if p.Status().Running || m.Status().General.Running {

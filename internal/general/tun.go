@@ -96,7 +96,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	cancel()
 	if e != nil {
 		if r.ctx.Err() == nil {
-			p.recordError(fmt.Errorf("TUN %s dial: %w", network, e))
+			p.recordError(fmt.Errorf("TUN %s dial %s: %w", network, address, e))
 		}
 		return
 	}
@@ -109,7 +109,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		p.direct.Add(1)
 		idle := 60 * time.Second
 		if _, port, _ := net.SplitHostPort(address); port == "53" {
-			idle = 8 * time.Second
+			idle = 15 * time.Second
 		}
 		// Preserve datagram boundaries; expire idle flows in either direction.
 		done := make(chan struct{})
@@ -157,6 +157,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		defer close(done)
 		n, _ := io.Copy(c, probe)
 		p.down.Add(n)
+		// Bound a half-closed client even if the local stack lacks CloseWrite.
+		c.SetReadDeadline(time.Now().Add(15 * time.Second))
 		if w, ok := c.(interface{ CloseWrite() error }); ok {
 			w.CloseWrite()
 		}
@@ -166,8 +168,13 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	selected := force || rules.Matches(host)
 	// Give client-first protocols a short opportunity to identify the destination.
 	c.SetReadDeadline(time.Now().Add(750 * time.Millisecond))
-	h, e := b.Peek(5)
-	if e == nil && h[0] == 22 && h[1] == 3 {
+	// Non-TLS traffic needs no five-byte lookahead (short requests must flow).
+	first, e := b.Peek(1)
+	var h []byte
+	if e == nil && first[0] == 22 {
+		h, e = b.Peek(5)
+	}
+	if e == nil && len(h) == 5 && h[1] == 3 {
 		n := int(binary.BigEndian.Uint16(h[3:5]))
 		if n >= 8 && n <= 16384 {
 			if hello, e := b.Peek(n + 5); e == nil {
@@ -181,6 +188,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	c.SetReadDeadline(time.Time{})
 	if selected {
 		p.selected.Add(1)
+		if rules.Technique == "direct" {
+			p.routes.manual("direct")
+		}
 	} else {
 		p.direct.Add(1)
 	}
@@ -190,6 +200,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		n := int(binary.BigEndian.Uint16(h[3:5]))
 		if h[0] == 22 && h[1] == 3 && n >= 8 && n <= 16384 && b.Buffered() >= n+5 {
 			tech := rules.Technique
+			if tech != "auto" {
+				p.routes.manual(tech)
+			}
 			if tech == "auto" {
 				hello, _ := b.Peek(n + 5)
 				if hello[5] == 1 {

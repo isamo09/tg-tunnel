@@ -428,6 +428,30 @@ func (m *Manager) SetRules(r general.Rules) error {
 	return nil
 }
 
+// SetGeneralRoute updates only the technique, preserving all domain rules.
+func (m *Manager) SetGeneralRoute(route string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode != "general" {
+		return fmt.Errorf("general mode required")
+	}
+	c := m.cfg
+	c.General.Technique = route
+	r, e := general.Normalize(c.General)
+	if e != nil {
+		return e
+	}
+	c.General = r
+	if e = m.save(c); e != nil {
+		return e
+	}
+	if e = m.General.SetRules(r); e != nil {
+		return e
+	}
+	m.cfg = c
+	return nil
+}
+
 // Save Telegram preferences independently from general-mode rules.
 func (m *Manager) SetTGRoute(route string) error {
 	m.mu.Lock()

@@ -33,6 +33,7 @@ type DesktopState struct {
 	VPNEnabled bool   `json:"vpnEnabled"`
 	VPNActive  bool   `json:"vpnActive"`
 	VPNError   string `json:"vpnError,omitempty"`
+	VPNPackets string `json:"vpnPackets"`
 	Debug      bool   `json:"debug"`
 	WebResize  bool   `json:"webResize"`
 	Auto       bool   `json:"auto"`
@@ -285,16 +286,38 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			return
 		}
 		if path == "api/strategy" {
-			if m.Status().Mode != "telegram" {
-				http.Error(w, "Telegram mode required", 409)
-				return
-			}
 			if r.Method != "POST" {
 				w.WriteHeader(405)
 				return
 			}
 			if r.Header.Get("X-Tunnel-Control") != "1" {
 				w.WriteHeader(403)
+				return
+			}
+			mode := m.Status().Mode
+			if requested := r.URL.Query().Get("profile"); requested != "" && requested != mode {
+				http.Error(w, "Mode changed; reopen route menu", 409)
+				return
+			}
+			if mode == "general" {
+				switch r.URL.Query().Get("action") {
+				case "select":
+					if e := m.SetGeneralRoute(r.URL.Query().Get("mode")); e != nil {
+						http.Error(w, e.Error(), 400)
+						return
+					}
+				case "reset":
+					m.General.ResetRoutes()
+				default:
+					http.Error(w, "Unsupported general route action", 400)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(m.Status())
+				return
+			}
+			if mode != "telegram" {
+				http.Error(w, "Select mode first", 409)
 				return
 			}
 			switch r.URL.Query().Get("action") {

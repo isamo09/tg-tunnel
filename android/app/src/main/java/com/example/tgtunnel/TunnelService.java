@@ -139,6 +139,12 @@ public final class TunnelService extends VpnService {
         "128.0.0.0/1","0.0.0.0/2","64.0.0.0/3","96.0.0.0/4",
         "112.0.0.0/5","120.0.0.0/6","124.0.0.0/7","126.0.0.0/8","::/0"
     };
+    private Network physicalNetwork(ConnectivityManager cm){
+        Network active=cm.getActiveNetwork();
+        NetworkCapabilities caps=active==null?null:cm.getNetworkCapabilities(active);
+        if(caps!=null&&caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))return active;
+        return null;
+    }
     private void openVPN() throws Exception {
         String stage="настройка адресов TUN";
         try {
@@ -154,20 +160,31 @@ public final class TunnelService extends VpnService {
         stage="настройка DNS";
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         LinkProperties properties=null;
-        try{Network active=cm.getActiveNetwork();properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
+        // This package is excluded from its own VPN; use the current physical
+        // network, not DNS addresses learned from a different VPN.
+        try{Network active=physicalNetwork(cm);properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean dns=false;
         if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if(ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
         if(!dns){builder.addDnsServer("1.1.1.1");builder.addDnsServer("9.9.9.9");}
         stage="создание интерфейса TUN";
         tun=builder.establish();
         if(tun==null)throw new IllegalStateException("Android не создал VPN");
-        // The package is explicitly disallowed from this successfully established VPN.
-        // protect() may be rejected by some vendor implementations for already excluded sockets.
-        final java.util.concurrent.atomic.AtomicBoolean warned=new java.util.concurrent.atomic.AtomicBoolean();
+        // Bind each new outbound socket to the current underlying network.
+        // fromFd duplicates the descriptor; closing the duplicate leaves Go's
+        // socket open. Do not claim successful protection on a failed protect().
         Mobile.setSocketProtector(fd->{
-            boolean ok=protect((int)fd);
-            if(!ok&&warned.compareAndSet(false,true))android.util.Log.w("TG Tunnel","protect rejected; own package excluded by VpnService");
-            return ok||tun!=null;
+            boolean protectedSocket=false;
+            try{protectedSocket=protect((int)fd);}catch(RuntimeException e){android.util.Log.w("TG Tunnel","Socket protection failed",e);}
+            try{
+                Network network=physicalNetwork(cm);
+                if(network!=null){
+                    try(ParcelFileDescriptor copy=ParcelFileDescriptor.fromFd((int)fd)){
+                        network.bindSocket(copy.getFileDescriptor());
+                    }
+                    return true;
+                }
+            }catch(Exception e){android.util.Log.w("TG Tunnel","Underlying socket binding failed",e);}
+            return protectedSocket;
         });
         stage="запуск Go-ядра";
         Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{

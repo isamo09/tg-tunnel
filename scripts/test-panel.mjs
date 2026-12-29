@@ -47,6 +47,17 @@ try{
  assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.running)"),false);
  assert.equal(await evalJS("document.getElementById('tg-connect').hidden"),true);
  assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.mode)"),'general');
+ assert.equal(await evalJS("document.getElementById('diagnostics').hidden"),false);
+ assert.equal(await evalJS("document.getElementById('strategies').hidden"),false);
+ await evalJS("document.getElementById('general-rules').open=false");
+ assert.equal(await evalJS("document.getElementById('general-rules').open"),false);
+ await evalJS("document.getElementById('general-rules').open=true;document.getElementById('open-routes').click();document.querySelector('[data-route=split]').click()");
+ let generalRoute=false;for(let i=0;i<60&&!generalRoute;i++){generalRoute=await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.general.rules.technique==='split' && document.querySelector('[data-route=split]').getAttribute('aria-pressed')==='true')");if(!generalRoute)await sleep(100)}
+ assert.ok(generalRoute,'general route was not persisted');
+ assert.equal(await evalJS("document.querySelector('[data-route=split]').getAttribute('aria-pressed')"),'true');
+ assert.equal(await evalJS("document.getElementById('reconnect-route').hidden"),true);
+ await evalJS("document.getElementById('modal-close').click()");
+
  await evalJS("document.getElementById('custom-rules').value='*.example.org';document.getElementById('save-rules').click()");
  let saved=false;for(let i=0;i<60&&!saved;i++){saved=await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.general.rules.custom.includes('*.example.org'))");if(!saved)await sleep(100)}
  assert.ok(saved,'custom rule not saved');
