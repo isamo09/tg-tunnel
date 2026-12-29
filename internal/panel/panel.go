@@ -29,16 +29,20 @@ type Panel struct {
 
 // DesktopControls are available only in the authenticated embedded desktop panel.
 type DesktopState struct {
-	Channel   string `json:"channel"`
-	Debug     bool   `json:"debug"`
-	WebResize bool   `json:"webResize"`
-	Auto      bool   `json:"auto"`
-	CanHide   bool   `json:"canHide"`
-	Busy      bool   `json:"busy"`
-	Message   string `json:"message"`
+	Channel    string `json:"channel"`
+	VPNEnabled bool   `json:"vpnEnabled"`
+	VPNActive  bool   `json:"vpnActive"`
+	VPNError   string `json:"vpnError,omitempty"`
+	Debug      bool   `json:"debug"`
+	WebResize  bool   `json:"webResize"`
+	Auto       bool   `json:"auto"`
+	CanHide    bool   `json:"canHide"`
+	Busy       bool   `json:"busy"`
+	Message    string `json:"message"`
 }
 type DesktopControls struct {
 	State           func() DesktopState
+	SystemVPN       func(bool) error
 	Debug           func(bool) error
 	Resize          func(int, int) error
 	Preferences     func(string, bool) error
@@ -119,6 +123,15 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 				return
 			}
 			switch q.Get("action") {
+			case "system-vpn":
+				enabled, err := strconv.ParseBool(q.Get("enabled"))
+				if err != nil {
+					e = err
+				} else if desktop.SystemVPN == nil {
+					e = fmt.Errorf("VPN not available")
+				} else {
+					e = desktop.SystemVPN(enabled)
+				}
 			case "preferences":
 				auto, err := strconv.ParseBool(q.Get("auto"))
 				if err != nil {

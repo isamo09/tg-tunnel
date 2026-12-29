@@ -176,11 +176,12 @@ func PanelAddress() string {
 }
 func Status() string {
 	mu.Lock()
-	defer mu.Unlock()
-	if proxy == nil {
+	p := proxy
+	mu.Unlock()
+	if p == nil {
 		return "{}"
 	}
-	b, _ := json.Marshal(proxy.Status())
+	b, _ := json.Marshal(p.Status())
 	return string(b)
 }
 

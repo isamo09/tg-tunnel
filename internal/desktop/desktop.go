@@ -15,6 +15,7 @@ import (
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/selfupdate"
 	"github.com/isamo09/tg-tunnel/internal/settings"
+	"github.com/isamo09/tg-tunnel/internal/systemvpn"
 	"github.com/isamo09/tg-tunnel/internal/version"
 )
 
@@ -29,6 +30,8 @@ type App struct {
 	hide, exit func()
 	ctx        context.Context
 	cancel     context.CancelFunc
+	vpnMu      sync.Mutex
+	vpn        *systemvpn.Session
 }
 
 func New(hide, exit func()) (*App, error) {
@@ -48,13 +51,25 @@ func New(hide, exit func()) (*App, error) {
 	restoreErr := m.RestoreTelegram()
 	if os.Getenv("TG_TUNNEL_RECOVERY") == "1" {
 		os.Unsetenv("TG_TUNNEL_RECOVERY")
-		if e := m.RestoreGeneralAfterCrash(); e != nil {
+		if e := func() error {
+			if c.SystemVPN {
+				return nil
+			}
+			return m.RestoreGeneralAfterCrash()
+		}(); e != nil {
 			restoreErr = e
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{Proxy: p, Modes: m, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
-	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
+	if c.SystemVPN {
+		if e := m.ConfigureGeneralBackend(a.startVPN, a.stopVPN, nil); e != nil {
+			cancel()
+			m.Stop()
+			return nil, e
+		}
+	}
+	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, SystemVPN: a.SetSystemVPN, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
 	if e != nil {
 		cancel()
 		m.Stop()
@@ -70,7 +85,52 @@ func (a *App) Close() { a.cancel(); a.Panel.Close(); a.Modes.Stop() }
 func (a *App) State() panel.DesktopState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return panel.DesktopState{Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+	a.vpnMu.Lock()
+	s := a.vpn
+	a.vpnMu.Unlock()
+	vpnActive, vpnError := false, ""
+	if s != nil {
+		vpnActive = s.Running()
+		vpnError = s.Error()
+	}
+	return panel.DesktopState{VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+}
+func (a *App) startVPN() error {
+	s, e := systemvpn.Start(a.Modes.General)
+	if e != nil {
+		return e
+	}
+	a.vpnMu.Lock()
+	a.vpn = s
+	a.vpnMu.Unlock()
+	return nil
+}
+func (a *App) stopVPN() {
+	a.vpnMu.Lock()
+	s := a.vpn
+	a.vpn = nil
+	a.vpnMu.Unlock()
+	if s != nil {
+		s.Close()
+	}
+}
+func (a *App) SetSystemVPN(enabled bool) error {
+	var start func() error
+	var stop func()
+	if enabled {
+		start, stop = a.startVPN, a.stopVPN
+	}
+	return a.Modes.ConfigureGeneralBackend(start, stop, func() error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		c := a.cfg
+		c.SystemVPN = enabled
+		if e := settings.Save("desktop", c); e != nil {
+			return e
+		}
+		a.cfg = c
+		return nil
+	})
 }
 func (a *App) SetDebug(enabled bool) error {
 	a.mu.Lock()

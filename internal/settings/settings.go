@@ -14,6 +14,7 @@ type Config struct {
 	ChannelExplicit bool   `json:"channelExplicit"`
 	Auto            bool   `json:"auto"`
 	Debug           bool   `json:"debug"`
+	SystemVPN       bool   `json:"systemVPN,omitempty"`
 	Width           int    `json:"width"`
 	Height          int    `json:"height"`
 	Secret          string `json:"secret"`

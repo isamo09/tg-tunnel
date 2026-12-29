@@ -3,29 +3,22 @@
 package main
 
 import (
-	"fmt"
-	"github.com/isamo09/tg-tunnel/internal/general"
-	tun "github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
 	"net"
-	"strconv"
+	"time"
+
+	"github.com/isamo09/tg-tunnel/internal/general"
+	"github.com/isamo09/tg-tunnel/internal/systemvpn"
+	"github.com/isamo09/tg-tunnel/internal/tunnel"
+	"golang.org/x/sys/unix"
 )
 
-type serverHandler struct{ p *general.Proxy }
-
-func (h serverHandler) HandleTCP(c adapter.TCPConn) {
-	id := c.ID()
-	go h.p.ForwardTCP(c, net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort))), false)
-}
-func (h serverHandler) HandleUDP(c adapter.UDPConn) {
-	id := c.ID()
-	go h.p.ForwardUDP(c, net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort))))
-}
 func startServerTUN(name string, p *general.Proxy) (func(), error) {
-	if name == "" {
-		return nil, fmt.Errorf("vpn mode requires an existing TUN interface; see docs/SERVER.md")
+	if name == "" || name == "auto" {
+		s, e := systemvpn.Start(p)
+		if e != nil {
+			return nil, e
+		}
+		return s.Close, nil
 	}
 	if _, e := net.InterfaceByName(name); e != nil {
 		return nil, e
@@ -34,26 +27,22 @@ func startServerTUN(name string, p *general.Proxy) (func(), error) {
 	if e != nil {
 		return nil, e
 	}
+	defer unix.Close(fd)
 	req, e := unix.NewIfreq(name)
 	if e != nil {
-		unix.Close(fd)
 		return nil, e
 	}
 	req.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
 	if e = unix.IoctlIfreq(fd, unix.TUNSETIFF, req); e != nil {
-		unix.Close(fd)
 		return nil, e
 	}
-	d, e := fdbased.New(&fdbased.Options{FDs: []int{fd}, MTU: 1500, EthernetHeader: false})
+	d, e := tunnel.NewFD(fd)
 	if e != nil {
-		unix.Close(fd)
 		return nil, e
 	}
-	s, e := tun.CreateStack(&tun.Config{LinkEndpoint: d, TransportHandler: serverHandler{p}})
+	s, e := tunnel.New(d, p, 1500, nil)
 	if e != nil {
-		d.Close()
-		unix.Close(fd)
 		return nil, e
 	}
-	return func() { s.Close(); s.Wait(); unix.Close(fd) }, nil
+	return func() { s.CloseWithin(2 * time.Second) }, nil
 }

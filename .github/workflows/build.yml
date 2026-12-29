@@ -13,10 +13,10 @@ on:
       apple_runner:
         description: Apple build runner (Intel, Apple Silicon or your own macOS runner)
         type: choice
-        default: macos-15-intel
+        default: macos-15
         options:
-          - macos-15-intel
           - macos-15
+          - macos-15-intel
           - macos-26
           - self-hosted
 concurrency:
@@ -94,6 +94,12 @@ jobs:
           if [[ "$GOOS" == windows ]]; then ext=".exe"; fi
           go build -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "package/tg-tunnel${ext}" ./cmd/tg-tunnel
           if [[ "$GOOS" == windows ]]; then
+            curl --fail --location --retry 3 --max-time 90 https://www.wintun.net/builds/wintun-0.14.1.zip -o wintun.zip
+            echo '07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51  wintun.zip' | sha256sum -c -
+            unzip -q wintun.zip
+            cp "wintun/bin/${GOARCH}/wintun.dll" package/wintun.dll
+            cp wintun/LICENSE.txt package/WINTUN-LICENSE.txt
+            (cd package && zip -q "../release-files/tg-tunnel-wintun-windows-${GOARCH}.zip" wintun.dll WINTUN-LICENSE.txt)
             mv package/tg-tunnel.exe package/tg-tunnel-server.exe
             cp package/tg-tunnel-server.exe "release-files/tg-tunnel-server-windows-${GOARCH}.exe"
             go build -buildvcs=false -trimpath -ldflags="-s -w -H windowsgui -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o package/tg-tunnel.exe ./cmd/tg-tray
@@ -168,13 +174,10 @@ jobs:
           path: release-files/*
           if-no-files-found: error
 
-  apple:
+  macos:
     needs: test
-    runs-on: ${{ inputs.apple_runner == 'self-hosted' && fromJSON('["self-hosted","macOS"]') || inputs.apple_runner || 'macos-15-intel' }}
-    timeout-minutes: 45
-    outputs:
-      mac: ${{ steps.mac_upload.outcome }}
-      ios: ${{ steps.ios_upload.outcome }}
+    runs-on: ${{ inputs.apple_runner == 'self-hosted' && fromJSON('["self-hosted","macOS"]') || inputs.apple_runner || 'macos-15' }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -183,13 +186,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: go test ./internal/systemvpn ./internal/modes ./internal/desktop
       - name: Generate icon
         run: |
           python -m pip install Pillow==11.3.0
           python scripts/desktop-icon.py icons
       - name: Build native macOS WebKit apps
         id: mac_build
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -214,20 +217,39 @@ jobs:
             (cd package && zip -yr "../release-files/$name.zip" .)
             rm -rf package
           done
+          app="package/TG Tunnel.app/Contents"
+          mkdir -p "$app/MacOS" "$app/Resources"
+          lipo -create release-files/tg-tunnel-desktop-darwin-amd64 release-files/tg-tunnel-desktop-darwin-arm64 -output "$app/MacOS/tg-tunnel"
+          lipo "$app/MacOS/tg-tunnel" -verify_arch x86_64 arm64
+          cp icons/icon.icns "$app/Resources/icon.icns"
+          cp scripts/macos-info.plist "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleExecutable tg-tunnel' "$app/Info.plist"
+          short="${TG_VERSION%%-*}"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
+          plutil -lint "$app/Info.plist"
+          codesign --force --sign - "package/TG Tunnel.app"
+          codesign --verify --deep --strict "package/TG Tunnel.app"
+          cp LICENSE README.md package/
+          (cd package && zip -yr ../release-files/tg-tunnel-desktop-darwin-universal.zip .)
       - uses: actions/upload-artifact@v4
         id: mac_upload
-        if: steps.mac_build.outcome == 'success'
         with:
           name: tg-tunnel-desktop-macos
           path: release-files/*
           if-no-files-found: error
 
+  ios:
+    needs: test
+    runs-on: ${{ inputs.apple_runner == 'self-hosted' && fromJSON('["self-hosted","macOS"]') || inputs.apple_runner || 'macos-15' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
       - name: Build XCFramework
         id: ios_build
-        continue-on-error: true
         shell: bash
         run: |
           set -euo pipefail
@@ -247,15 +269,10 @@ jobs:
           (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
       - uses: actions/upload-artifact@v4
         id: ios_upload
-        if: steps.ios_build.outcome == 'success'
         with:
           name: tg-tunnel-ios-library
           path: tg-tunnel-ios-library.zip
           if-no-files-found: error
-
-      - name: Report partial Apple build failure
-        if: always() && (steps.mac_upload.outcome != 'success' || steps.ios_upload.outcome != 'success')
-        run: exit 1
 
   android:
     runs-on: ubuntu-latest
@@ -401,7 +418,7 @@ jobs:
 
   release:
     if: always() && needs.desktop.result == 'success' && needs.linux-gui.result == 'success' && needs.android.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
-    needs: [desktop, linux-gui, android, apple]
+    needs: [desktop, linux-gui, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -410,19 +427,20 @@ jobs:
         with:
           path: release
           merge-multiple: true
+          pattern: tg-tunnel-*
       - name: Publish selected release channel
         env:
           GH_TOKEN: ${{ github.token }}
           ANDROID_RESULT: ${{ needs.android.result }}
-          MAC_RESULT: ${{ needs.apple.outputs.mac }}
-          IOS_RESULT: ${{ needs.apple.outputs.ios }}
+          MAC_RESULT: "see separate macOS job"
+          IOS_RESULT: "see separate iOS job"
         shell: bash
         run: |
           set -euo pipefail
           tag="$TG_VERSION"
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid release version"; exit 1; }
           # Never publish temporary debug APKs from CI test artifacts.
-          rm -f release/app-debug.apk
+          rm -f release/app-debug.apk release/tg-tunnel-desktop-darwin-* release/tg-tunnel-ios-library.zip
           (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
           printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
@@ -434,3 +452,37 @@ jobs:
           else
             gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md "${release_flags[@]}"
           fi
+
+  publish-macos:
+    needs: [release, macos]
+    if: needs.release.result == 'success' && needs.macos.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-desktop-macos
+          path: release
+      - run: |
+          (cd release && sha256sum tg-tunnel-* > SHA256SUMS-macos.txt)
+          gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  publish-ios:
+    needs: [release, ios]
+    if: needs.release.result == 'success' && needs.ios.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tg-tunnel-ios-library
+          path: release
+      - run: |
+          (cd release && sha256sum tg-tunnel-* > SHA256SUMS-ios.txt)
+          gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}

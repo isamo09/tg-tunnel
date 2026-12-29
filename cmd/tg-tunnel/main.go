@@ -32,8 +32,8 @@ func main() {
 		return
 	}
 	configPath := flag.String("config", serverconfig.Path(), "server JSON config (created on first run)")
-	mode := flag.String("mode", "telegram", "telegram, general, both or vpn (Linux TUN)")
-	tunInterface := flag.String("tun-interface", "", "existing Linux TUN interface; mode vpn only")
+	mode := flag.String("mode", "telegram", "telegram, general, both or vpn (system TUN)")
+	tunInterface := flag.String("tun-interface", "", "auto or existing Linux TUN interface; mode vpn only")
 	port := flag.Int("port", 1443, "preferred local MTProto port; automatic fallback")
 	web := flag.Int("web-port", 0, "preferred local web panel port; 0 = automatic")
 	secret := flag.String("secret", "", "32 hex characters (or random per process)")

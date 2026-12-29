@@ -4,7 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"github.com/isamo09/tg-tunnel/internal/netpath"
+	"fmt"
 	"io"
 	"net"
 	"time"
@@ -63,6 +63,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.mu.Lock()
 	r := p.run
 	rules := p.rules
+	dial := p.tunDial
 	p.mu.Unlock()
 	if r == nil {
 		c.Close()
@@ -84,17 +85,19 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	case <-r.ctx.Done():
 		return
 	default:
-		p.errors.Add(1)
+		p.recordError(fmt.Errorf("TUN %s connection limit", network))
 		return
 	}
 	p.active.Add(1)
 	p.total.Add(1)
 	defer p.active.Add(-1)
 	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
-	remote, e := netpath.Dialer().DialContext(ctx, network, address)
+	remote, e := dial(ctx, network, address)
 	cancel()
 	if e != nil {
-		p.errors.Add(1)
+		if r.ctx.Err() == nil {
+			p.recordError(fmt.Errorf("TUN %s dial: %w", network, e))
+		}
 		return
 	}
 	defer remote.Close()
@@ -112,6 +115,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		done := make(chan struct{})
 		relay := func(dst, src net.Conn, counter func(int64)) {
 			defer close(done)
+			defer remote.Close()
+			defer c.Close()
 			buf := make([]byte, 65535)
 			for {
 				src.SetReadDeadline(time.Now().Add(idle))

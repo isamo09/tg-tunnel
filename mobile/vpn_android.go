@@ -2,49 +2,30 @@ package mobile
 
 import (
 	"fmt"
-	"github.com/isamo09/tg-tunnel/internal/general"
-	tun "github.com/xjasonlyu/tun2socks/v2/core"
-	"github.com/xjasonlyu/tun2socks/v2/core/adapter"
-	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/tcpip/link/fdbased"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"net"
-	"strconv"
 	"sync"
+	"time"
+
+	"github.com/isamo09/tg-tunnel/internal/tunnel"
 )
 
 // AppMatcher is implemented by Android's active VPN service.
 type AppMatcher interface {
 	MatchApp(source string, sourcePort int, destination string, destinationPort int) bool
 }
-type vpnHandler struct {
-	p       *general.Proxy
-	matcher AppMatcher
-}
-
-func (h *vpnHandler) HandleTCP(c adapter.TCPConn) {
-	go func() {
-		id := c.ID()
-		dst := id.LocalAddress.String()
-		src := id.RemoteAddress.String()
-		force := h.matcher != nil && h.matcher.MatchApp(src, int(id.RemotePort), dst, int(id.LocalPort))
-		h.p.ForwardTCP(c, net.JoinHostPort(dst, strconv.Itoa(int(id.LocalPort))), force)
-	}()
-}
-func (h *vpnHandler) HandleUDP(c adapter.UDPConn) {
-	id := c.ID()
-	go h.p.ForwardUDP(c, net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort))))
-}
 
 var vpnMu sync.Mutex
-var vpnStack *stack.Stack
-var vpnFD = -1
+var vpnSession *tunnel.Session
 
 func StartVPN(fd int, matcher AppMatcher) error {
 	vpnMu.Lock()
 	defer vpnMu.Unlock()
-	if vpnStack != nil {
-		return nil
+	if vpnSession != nil {
+		select {
+		case <-vpnSession.Done():
+			vpnSession = nil
+		default:
+			return nil
+		}
 	}
 	mu.Lock()
 	m := proxy
@@ -52,34 +33,51 @@ func StartVPN(fd int, matcher AppMatcher) error {
 	if m == nil || !m.Status().General.Running {
 		return fmt.Errorf("general proxy not running")
 	}
-	duplicate, e := unix.Dup(fd)
+	dev, e := tunnel.NewFD(fd)
+	if e != nil {
+		return fmt.Errorf("duplicate TUN: %w", e)
+	}
+	var match tunnel.Match
+	if matcher != nil {
+		match = matcher.MatchApp
+	}
+	s, e := tunnel.New(dev, m.General, 1500, match)
 	if e != nil {
 		return e
 	}
-	d, e := fdbased.New(&fdbased.Options{FDs: []int{duplicate}, MTU: 1500, EthernetHeader: false})
-	if e != nil {
-		unix.Close(duplicate)
-		return e
-	}
-	s, e := tun.CreateStack(&tun.Config{LinkEndpoint: d, TransportHandler: &vpnHandler{m.General, matcher}})
-	if e != nil {
-		d.Close()
-		unix.Close(duplicate)
-		return e
-	}
-	vpnStack = s
-	vpnFD = duplicate
+	vpnSession = s
 	return nil
 }
+
 func StopVPN() {
 	vpnMu.Lock()
-	defer vpnMu.Unlock()
-	if vpnStack == nil {
-		return
+	s := vpnSession
+	vpnSession = nil
+	vpnMu.Unlock()
+	if s != nil {
+		s.CloseWithin(2 * time.Second)
 	}
-	vpnStack.Close()
-	vpnStack.Wait()
-	unix.Close(vpnFD)
-	vpnStack = nil
-	vpnFD = -1
+}
+
+// VPNHealth is a non-blocking status snapshot; only the worker calls it.
+func VPNHealth() string {
+	vpnMu.Lock()
+	s := vpnSession
+	vpnMu.Unlock()
+	if s == nil {
+		return ""
+	}
+	return s.Error()
+}
+
+// VPNPackets reports IP packet counters for local diagnostics.
+func VPNPackets() string {
+	vpnMu.Lock()
+	s := vpnSession
+	vpnMu.Unlock()
+	if s == nil {
+		return "0 / 0"
+	}
+	rx, tx := s.Packets()
+	return fmt.Sprintf("%d / %d", rx, tx)
 }

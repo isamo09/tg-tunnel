@@ -158,18 +158,19 @@ func (r Rules) Matches(host string) bool {
 }
 
 type Stats struct {
-	Running  bool  `json:"running"`
-	Port     int   `json:"port"`
-	AppPort  int   `json:"appPort"`
-	Active   int64 `json:"active"`
-	Total    int64 `json:"total"`
-	Direct   int64 `json:"direct"`
-	Selected int64 `json:"selected"`
-	Modified int64 `json:"modified"`
-	Up       int64 `json:"up"`
-	Down     int64 `json:"down"`
-	Errors   int64 `json:"errors"`
-	Rules    Rules `json:"rules"`
+	Running   bool   `json:"running"`
+	Port      int    `json:"port"`
+	AppPort   int    `json:"appPort"`
+	Active    int64  `json:"active"`
+	Total     int64  `json:"total"`
+	Direct    int64  `json:"direct"`
+	Selected  int64  `json:"selected"`
+	Modified  int64  `json:"modified"`
+	Up        int64  `json:"up"`
+	Down      int64  `json:"down"`
+	Errors    int64  `json:"errors"`
+	LastError string `json:"lastError,omitempty"`
+	Rules     Rules  `json:"rules"`
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
@@ -177,8 +178,9 @@ type Proxy struct {
 	rules                                                       Rules
 	port, appPort                                               int
 	run                                                         *running
-	dial                                                        dialFunc
+	dial, tunDial                                               dialFunc
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
+	lastError                                                   atomic.Pointer[string]
 	sem                                                         chan struct{}
 	tunTCP, tunUDP                                              chan struct{}
 }
@@ -198,7 +200,19 @@ func New(port int, r Rules) (*Proxy, error) {
 	}
 	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.dial = safeDial
+	p.tunDial = func(ctx context.Context, network, address string) (net.Conn, error) {
+		return netpath.Dialer().DialContext(ctx, network, address)
+	}
 	return p, nil
+}
+
+// SetTunnelDialer allows a platform or a test to provide an outbound socket path.
+func (p *Proxy) SetTunnelDialer(d func(context.Context, string, string) (net.Conn, error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if d != nil {
+		p.tunDial = d
+	}
 }
 func (p *Proxy) SetRules(r Rules) error {
 	r, e := Normalize(r)
@@ -213,7 +227,18 @@ func (p *Proxy) SetRules(r Rules) error {
 func (p *Proxy) Status() Stats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return Stats{Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules}
+	last := ""
+	if v := p.lastError.Load(); v != nil {
+		last = *v
+	}
+	return Stats{LastError: last, Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules}
+}
+func (p *Proxy) recordError(e error) {
+	p.errors.Add(1)
+	if e != nil {
+		msg := e.Error()
+		p.lastError.Store(&msg)
+	}
 }
 func (p *Proxy) Start() error {
 	p.mu.Lock()
@@ -241,6 +266,7 @@ func (p *Proxy) Start() error {
 	p.port = l.Addr().(*net.TCPAddr).Port
 	p.appPort = a.Addr().(*net.TCPAddr).Port
 	p.run = r
+	p.lastError.Store(nil)
 	return nil
 }
 func (p *Proxy) Stop() {

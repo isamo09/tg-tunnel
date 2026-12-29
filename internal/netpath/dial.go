@@ -12,10 +12,27 @@ import (
 
 var protector struct {
 	sync.RWMutex
-	fn func(int) bool
+	fn func(network, address string, fd int) error
 }
 
-func SetProtector(fn func(int) bool) { protector.Lock(); protector.fn = fn; protector.Unlock() }
+// SetControl installs a platform-specific outbound socket binding.
+func SetControl(fn func(network, address string, fd int) error) {
+	protector.Lock()
+	protector.fn = fn
+	protector.Unlock()
+}
+func SetProtector(fn func(int) bool) {
+	if fn == nil {
+		SetControl(nil)
+		return
+	}
+	SetControl(func(_, _ string, fd int) error {
+		if !fn(fd) {
+			return fmt.Errorf("VPN socket protection failed")
+		}
+		return nil
+	})
+}
 func Dialer() *net.Dialer {
 	return &net.Dialer{KeepAlive: 30 * time.Second, Control: func(network, address string, raw syscall.RawConn) error {
 		host, _, _ := net.SplitHostPort(address)
@@ -30,9 +47,7 @@ func Dialer() *net.Dialer {
 		}
 		var e error
 		if err := raw.Control(func(fd uintptr) {
-			if !fn(int(fd)) {
-				e = fmt.Errorf("VPN socket protection failed")
-			}
+			e = fn(network, address, int(fd))
 		}); err != nil {
 			return err
 		}

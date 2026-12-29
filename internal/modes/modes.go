@@ -30,11 +30,13 @@ type Status struct {
 	General        general.Stats `json:"general"`
 }
 type Manager struct {
-	mu      sync.Mutex
-	TG      *core.Proxy
-	General *general.Proxy
-	cfg     Config
-	path    string
+	mu           sync.Mutex
+	TG           *core.Proxy
+	General      *general.Proxy
+	cfg          Config
+	path         string
+	generalStart func() error
+	generalStop  func()
 }
 
 func New(p *core.Proxy, path, initial string) (*Manager, error) {
@@ -149,6 +151,29 @@ func (m *Manager) Start() error       { m.mu.Lock(); defer m.mu.Unlock(); return
 func (m *Manager) startLocked() error { return m.startModeLocked(m.cfg.Mode) }
 
 // StartMode controls an individual proxy without changing the displayed profile.
+// ConfigureGeneralBackend installs a platform-specific transport while stopped.
+// persist runs under the manager lock to serialize changes with Start/Stop.
+func (m *Manager) ConfigureGeneralBackend(start func() error, stop func(), persist func() error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.General.Status().Running {
+		return fmt.Errorf("stop the general mode first")
+	}
+	if persist != nil {
+		if e := persist(); e != nil {
+			return e
+		}
+	}
+	m.generalStart = start
+	m.generalStop = stop
+	return nil
+}
+func (m *Manager) stopGeneralLocked() {
+	if m.generalStop != nil {
+		m.generalStop()
+	}
+	m.General.Stop()
+}
 func (m *Manager) StartMode(mode string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -170,13 +195,22 @@ func (m *Manager) startModeLocked(mode string) error {
 		m.cfg = c
 		return nil
 	case "general":
+		if m.General.Status().Running {
+			return nil
+		}
 		if e := m.General.Start(); e != nil {
 			return e
+		}
+		if m.generalStart != nil {
+			if e := m.generalStart(); e != nil {
+				m.stopGeneralLocked()
+				return e
+			}
 		}
 		c := m.cfg
 		c.GeneralWanted = true
 		if e := m.save(c); e != nil {
-			m.General.Stop()
+			m.stopGeneralLocked()
 			return e
 		}
 		m.cfg = c
@@ -185,7 +219,7 @@ func (m *Manager) startModeLocked(mode string) error {
 		return fmt.Errorf("select a proxy mode first")
 	}
 }
-func (m *Manager) Stop() { m.mu.Lock(); defer m.mu.Unlock(); m.TG.Stop(); m.General.Stop() }
+func (m *Manager) Stop() { m.mu.Lock(); defer m.mu.Unlock(); m.stopGeneralLocked(); m.TG.Stop() }
 func (m *Manager) Select(mode string) error {
 	if mode != "telegram" && mode != "general" {
 		return fmt.Errorf("invalid mode")
@@ -207,7 +241,7 @@ func (m *Manager) Select(mode string) error {
 		m.TG.Stop()
 	}
 	if mode != "general" {
-		m.General.Stop()
+		m.stopGeneralLocked()
 	}
 	m.cfg = next
 	return nil
@@ -232,7 +266,7 @@ func (m *Manager) stopModeLocked(mode string) error {
 			return e
 		}
 		m.cfg = c
-		m.General.Stop()
+		m.stopGeneralLocked()
 		return nil
 	}
 	if mode != "telegram" {
@@ -262,7 +296,7 @@ func (m *Manager) RestoreGeneralAfterCrash() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cfg.Mode == "general" && m.cfg.GeneralWanted {
-		return m.General.Start()
+		return m.startModeLocked("general")
 	}
 	return nil
 }
