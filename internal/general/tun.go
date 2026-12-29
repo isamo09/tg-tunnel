@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"github.com/isamo09/tg-tunnel/internal/netpath"
 	"io"
 	"net"
 	"time"
@@ -72,17 +73,25 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		return
 	}
 	defer r.remove(c)
+	pool := p.tunTCP
+	if network == "udp" {
+		pool = p.tunUDP
+	}
+	// UDP/DNS and TCP must not starve each other behind long-lived flows.
 	select {
-	case p.sem <- struct{}{}:
-		defer func() { <-p.sem }()
+	case pool <- struct{}{}:
+		defer func() { <-pool }()
 	case <-r.ctx.Done():
+		return
+	default:
+		p.errors.Add(1)
 		return
 	}
 	p.active.Add(1)
 	p.total.Add(1)
 	defer p.active.Add(-1)
 	ctx, cancel := context.WithTimeout(r.ctx, 8*time.Second)
-	remote, e := (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext(ctx, network, address)
+	remote, e := netpath.Dialer().DialContext(ctx, network, address)
 	cancel()
 	if e != nil {
 		p.errors.Add(1)
@@ -95,13 +104,17 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	defer r.remove(remote)
 	if network == "udp" {
 		p.direct.Add(1)
+		idle := 60 * time.Second
+		if _, port, _ := net.SplitHostPort(address); port == "53" {
+			idle = 8 * time.Second
+		}
 		// Preserve datagram boundaries; expire idle flows in either direction.
 		done := make(chan struct{})
 		relay := func(dst, src net.Conn, counter func(int64)) {
 			defer close(done)
 			buf := make([]byte, 65535)
 			for {
-				src.SetReadDeadline(time.Now().Add(60 * time.Second))
+				src.SetReadDeadline(time.Now().Add(idle))
 				n, e := src.Read(buf)
 				if e != nil {
 					return
@@ -116,7 +129,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		go relay(remote, c, func(n int64) { p.up.Add(n) })
 		buf := make([]byte, 65535)
 		for {
-			remote.SetReadDeadline(time.Now().Add(60 * time.Second))
+			remote.SetReadDeadline(time.Now().Add(idle))
 			n, e := remote.Read(buf)
 			if e != nil {
 				break

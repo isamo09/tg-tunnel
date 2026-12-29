@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"github.com/isamo09/tg-tunnel/internal/netpath"
 	"io"
 	"net"
 	"net/http"
@@ -179,6 +180,7 @@ type Proxy struct {
 	dial                                                        dialFunc
 	active, total, direct, selected, modified, up, down, errors atomic.Int64
 	sem                                                         chan struct{}
+	tunTCP, tunUDP                                              chan struct{}
 }
 type running struct {
 	servers []*http.Server
@@ -194,7 +196,7 @@ func New(port int, r Rules) (*Proxy, error) {
 	if e != nil {
 		return nil, e
 	}
-	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128)}
+	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.dial = safeDial
 	return p, nil
 }
@@ -298,7 +300,9 @@ func safeDial(ctx context.Context, network, addr string) (net.Conn, error) {
 		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() {
 			continue
 		}
-		c, e := (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		d := netpath.Dialer()
+		d.Timeout = 8 * time.Second
+		c, e := d.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
 		if e == nil {
 			return c, nil
 		}

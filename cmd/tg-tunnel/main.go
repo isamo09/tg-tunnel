@@ -104,7 +104,7 @@ func main() {
 		return
 	}
 	if *checkUpdate || *update {
-		result, e := version.CheckChannel(context.Background(), *channel)
+		result, e := version.CheckChannelFresh(context.Background(), *channel)
 		if e != nil {
 			log.Fatal(e)
 		}

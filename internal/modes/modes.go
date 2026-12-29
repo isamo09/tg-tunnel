@@ -144,10 +144,18 @@ func (m *Manager) statusLocked() Status {
 	}
 	return s
 }
-func (m *Manager) Status() Status { m.mu.Lock(); defer m.mu.Unlock(); return m.statusLocked() }
-func (m *Manager) Start() error   { m.mu.Lock(); defer m.mu.Unlock(); return m.startLocked() }
-func (m *Manager) startLocked() error {
-	switch m.cfg.Mode {
+func (m *Manager) Status() Status     { m.mu.Lock(); defer m.mu.Unlock(); return m.statusLocked() }
+func (m *Manager) Start() error       { m.mu.Lock(); defer m.mu.Unlock(); return m.startLocked() }
+func (m *Manager) startLocked() error { return m.startModeLocked(m.cfg.Mode) }
+
+// StartMode controls an individual proxy without changing the displayed profile.
+func (m *Manager) StartMode(mode string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.startModeLocked(mode)
+}
+func (m *Manager) startModeLocked(mode string) error {
+	switch mode {
 	case "telegram":
 		if e := m.TG.Start(); e != nil {
 			return e
@@ -189,14 +197,18 @@ func (m *Manager) Select(mode string) error {
 	}
 	next := m.cfg
 	next.Mode = mode
-	next.GeneralWanted = false
+	if mode != "general" {
+		next.GeneralWanted = false
+	}
 	if e := m.save(next); e != nil {
 		return e
 	}
-	if !*next.KeepTelegram {
+	if !*next.KeepTelegram && mode != "telegram" {
 		m.TG.Stop()
 	}
-	m.General.Stop()
+	if mode != "general" {
+		m.General.Stop()
+	}
 	m.cfg = next
 	return nil
 }
@@ -205,7 +217,15 @@ func (m *Manager) Select(mode string) error {
 func (m *Manager) StopSelected() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.cfg.Mode == "general" {
+	return m.stopModeLocked(m.cfg.Mode)
+}
+func (m *Manager) StopMode(mode string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stopModeLocked(mode)
+}
+func (m *Manager) stopModeLocked(mode string) error {
+	if mode == "general" {
 		c := m.cfg
 		c.GeneralWanted = false
 		if e := m.save(c); e != nil {
@@ -215,8 +235,8 @@ func (m *Manager) StopSelected() error {
 		m.General.Stop()
 		return nil
 	}
-	if m.cfg.Mode != "telegram" {
-		return nil
+	if mode != "telegram" {
+		return fmt.Errorf("invalid mode")
 	}
 	c := m.cfg
 	v := false

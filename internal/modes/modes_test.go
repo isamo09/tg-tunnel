@@ -179,3 +179,42 @@ func TestTGRestoreAndManualStop(t *testing.T) {
 		t.Fatal("disabled preference ignored")
 	}
 }
+
+func TestIndependentModeControls(t *testing.T) {
+	p, e := core.New(core.Config{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	m, e := New(p, filepath.Join(t.TempDir(), "modes.json"), "telegram")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Stop()
+	if e = m.StartMode("general"); e != nil {
+		t.Fatal(e)
+	}
+	if s := m.Status(); s.Mode != "telegram" || s.Running || !s.General.Running {
+		t.Fatal("general start changed selected profile", s)
+	}
+	if e = m.StartMode("telegram"); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Select("general"); e != nil {
+		t.Fatal(e)
+	}
+	if s := m.Status(); !s.Telegram.Running || !s.General.Running {
+		t.Fatal("selection interrupted active target")
+	}
+	if e = m.StopMode("telegram"); e != nil {
+		t.Fatal(e)
+	}
+	if s := m.Status(); s.Telegram.Running || !s.General.Running || s.TelegramWanted {
+		t.Fatal("TG stop affected VPN")
+	}
+	if e = m.StopMode("general"); e != nil {
+		t.Fatal(e)
+	}
+	if m.Status().Running {
+		t.Fatal("general did not stop")
+	}
+}

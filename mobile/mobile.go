@@ -11,6 +11,7 @@ import (
 	"github.com/isamo09/tg-tunnel/internal/core"
 	"github.com/isamo09/tg-tunnel/internal/general"
 	"github.com/isamo09/tg-tunnel/internal/modes"
+	"github.com/isamo09/tg-tunnel/internal/netpath"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/version"
 )
@@ -76,6 +77,30 @@ func prepare(port, webPort int, secret string, tcpFallback bool, mode, profile s
 	proxy, web = m, w
 	mu.Unlock()
 	return m, w.URL, nil
+}
+
+// StartProxyMode and StopProxyMode do not change the selected panel mode.
+func StartProxyMode(mode string) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	m := proxy
+	mu.Unlock()
+	if m == nil {
+		return fmt.Errorf("panel not prepared")
+	}
+	return m.StartMode(mode)
+}
+func StopProxyMode(mode string) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	m := proxy
+	mu.Unlock()
+	if m == nil {
+		return nil
+	}
+	return m.StopMode(mode)
 }
 func RestoreTelegram() error {
 	lifecycle.Lock()
@@ -178,6 +203,14 @@ func CheckChannel(channel string) (string, error) {
 	b, e := json.Marshal(r)
 	return string(b), e
 }
+func CheckChannelFresh(channel string) (string, error) {
+	r, e := version.CheckChannelFresh(context.Background(), channel)
+	if e != nil {
+		return "", e
+	}
+	b, e := json.Marshal(r)
+	return string(b), e
+}
 func DefaultChannel() string { return version.DefaultChannel() }
 func CurrentVersion() string { return version.Current }
 
@@ -260,4 +293,16 @@ func UpdateProgress() string {
 		return ""
 	}
 	return v.(string)
+}
+
+// SocketProtector is implemented by Android VpnService. The hook is invoked
+// before connect on each new outbound socket, not on local listeners.
+type SocketProtector interface{ ProtectSocket(fd int) bool }
+
+func SetSocketProtector(p SocketProtector) {
+	if p == nil {
+		netpath.SetProtector(nil)
+		return
+	}
+	netpath.SetProtector(p.ProtectSocket)
 }

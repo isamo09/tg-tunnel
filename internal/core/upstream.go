@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"fmt"
+	"github.com/isamo09/tg-tunnel/internal/netpath"
 	"io"
 	"net"
 	"net/http"
@@ -60,7 +61,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 			if s.tcp {
 				kind = "tcp"
 				var c net.Conn
-				c, e = (&net.Dialer{}).DialContext(attempt, "tcp", net.JoinHostPort(s.ip, "443"))
+				c, e = netpath.Dialer().DialContext(attempt, "tcp", net.JoinHostPort(s.ip, "443"))
 				if e == nil {
 					w = &tcpWire{c}
 				}
@@ -148,7 +149,7 @@ func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x50
 		if s.network != "" {
 			network = s.network
 		}
-		c, e := (&net.Dialer{}).DialContext(ctx, network, addr)
+		c, e := netpath.Dialer().DialContext(ctx, network, addr)
 		if e != nil {
 			return nil, e
 		}

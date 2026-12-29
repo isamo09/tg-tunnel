@@ -49,7 +49,7 @@ func StartVPN(fd int, matcher AppMatcher) error {
 	mu.Lock()
 	m := proxy
 	mu.Unlock()
-	if m == nil || m.Status().Mode != "general" || !m.Status().Running {
+	if m == nil || !m.Status().General.Running {
 		return fmt.Errorf("general proxy not running")
 	}
 	duplicate, e := unix.Dup(fd)

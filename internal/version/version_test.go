@@ -2,6 +2,7 @@ package version
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,5 +50,23 @@ func TestPreviewIncludesStable(t *testing.T) {
 				t.Fatalf("got %+v (%v), want %s available=%t channel=%s", got, e, tt.latest, tt.available, tt.channel)
 			}
 		})
+	}
+}
+
+func TestManualCheckBypassesCache(t *testing.T) {
+	channel := "test-manual"
+	calls := 0
+	fetch := func() (Result, error) { calls++; return Result{Latest: fmt.Sprintf("v0.7.0-build.%d", calls)}, nil }
+	a, e := checkCached(channel, false, fetch)
+	if e != nil || a.CheckedAt == "" {
+		t.Fatal(a, e)
+	}
+	b, e := checkCached(channel, false, fetch)
+	if e != nil || b.Latest != a.Latest || calls != 1 {
+		t.Fatal(b, e, calls)
+	}
+	c, e := checkCached(channel, true, fetch)
+	if e != nil || c.Latest == a.Latest || calls != 2 {
+		t.Fatal(c, e, calls)
 	}
 }

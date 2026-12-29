@@ -14,11 +14,14 @@ import mobile.Mobile;
 public final class TunnelService extends VpnService {
     private static final String CHANNEL = "tunnel";
     static final String START="com.example.tgtunnel.START", STOP="com.example.tgtunnel.STOP", EXIT="com.example.tgtunnel.EXIT", SELECT="com.example.tgtunnel.SELECT", RESTORE="com.example.tgtunnel.RESTORE";
+    static final String START_TG="com.example.tgtunnel.START_TG",STOP_TG="com.example.tgtunnel.STOP_TG",START_VPN="com.example.tgtunnel.START_VPN",STOP_VPN="com.example.tgtunnel.STOP_VPN",REQUEST_VPN="com.example.tgtunnel.REQUEST_VPN";
+    static volatile boolean vpnReady=false;
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     static volatile String startupError = "";
     static volatile boolean stopping=false;
     private ParcelFileDescriptor tun;
-    private String mode="telegram";
+    private volatile String mode="telegram";
+    private int pending=0;
     private volatile boolean destroyed = false, busy=false;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private String previous="";
@@ -31,50 +34,62 @@ public final class TunnelService extends VpnService {
     private PendingIntent command(String action,int request){
         return PendingIntent.getService(this,request,new Intent(this,TunnelService.class).setAction(action),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
     }
-    private Notification notification(boolean running){
+    static boolean telegramRunning(){
+        try{org.json.JSONObject t=new org.json.JSONObject(Mobile.status()).optJSONObject("telegram");return t!=null&&t.optBoolean("running");}catch(Exception e){return false;}
+    }
+    private PendingIntent vpnStartIntent(){
+        if(VpnService.prepare(this)==null)return command(START_VPN,6);
+        Intent open=new Intent(this,MainActivity.class).setAction(REQUEST_VPN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        return PendingIntent.getActivity(this,7,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+    }
+    private Notification notification(){
+        boolean tg=telegramRunning(),vpn=vpnReady;
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+        String status="TG: "+(tg?"работает":"выкл.")+"  •  VPN: "+(vpn?"работает":"выкл.");
+        if(busy)status+="  ·  Переключение…";
+        String detail=status+(startupError.isEmpty()?"":"\n"+startupError);
         return new Notification.Builder(this,CHANNEL).setContentTitle("TG Tunnel")
-            .setContentText(busy?"Переключение…":running?("general".equals(mode)?"VPN запущен":"Прокси запущен"):"Служба приостановлена")
+            .setContentText(status).setStyle(new Notification.BigTextStyle().bigText(detail))
             .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(new Notification.Action.Builder(running?R.drawable.ic_stop:R.drawable.ic_start,running?"Стоп":"Старт",command(running?STOP:START,running?2:3)).build())
+            .addAction(new Notification.Action.Builder(tg?R.drawable.ic_stop:R.drawable.ic_start,tg?"TG: стоп":"TG: старт",command(tg?STOP_TG:START_TG,tg?2:3)).build())
+            .addAction(new Notification.Action.Builder(vpn?R.drawable.ic_stop:R.drawable.ic_start,vpn?"VPN: стоп":"VPN: старт",vpn?command(STOP_VPN,5):vpnStartIntent()).build())
             .addAction(new Notification.Action.Builder(R.drawable.ic_exit,"Выход",command(EXIT,4)).build()).build();
     }
     private void refresh(){
-        boolean running=Mobile.running();String next=running+":"+busy;
-        if(!next.equals(previous)){previous=next;getSystemService(NotificationManager.class).notify(1,notification(running));}
+        String next=telegramRunning()+":"+vpnReady+":"+busy+":"+startupError;
+        if(!next.equals(previous)){previous=next;getSystemService(NotificationManager.class).notify(1,notification());}
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String action=intent==null?START:intent.getAction();
         if(EXIT.equals(action)){stopSelf();return START_NOT_STICKY;}
-        startForeground(1,notification(Mobile.running()));
-        previous="";startupError="";
-        // Each command has explicit intent, not a race-prone toggle.
-        busy=true;
+        pending++;busy=true;previous="";startupError="";
+        startForeground(1,notification());
         worker.execute(()->{
             if(destroyed)return;
+            String target="";
             try{
                 String chosen=getSharedPreferences("tunnel",MODE_PRIVATE).getString("mode","telegram");
                 String profile=new java.io.File(getFilesDir(),"proxy-modes.json").getAbsolutePath();
-                if(STOP.equals(action)){
-                    if("general".equals(mode))closeVPN();
-                    Mobile.pause();
-                }else if(SELECT.equals(action)||RESTORE.equals(action)){
-                    if(!chosen.equals(mode)&&"general".equals(mode))closeVPN();
-                    Mobile.prepareMode(1443,0,secret(),false,chosen,profile);
-                    mode=chosen;
-                    if(RESTORE.equals(action))Mobile.restoreTelegram();
+                boolean select=SELECT.equals(action)||RESTORE.equals(action);
+                boolean stop=STOP.equals(action)||STOP_TG.equals(action)||STOP_VPN.equals(action);
+                target=START_TG.equals(action)||STOP_TG.equals(action)?"telegram":START_VPN.equals(action)||STOP_VPN.equals(action)?"general":chosen;
+                // Only an actual change of the selected profile closes the old general mode.
+                if(!chosen.equals(mode)&&"telegram".equals(chosen)&&vpnReady){try{Mobile.stopProxyMode("general");}finally{closeVPN();}}
+                Mobile.prepareMode(1443,0,secret(),false,chosen,profile);
+                mode=chosen;
+                if(select){if(RESTORE.equals(action))Mobile.restoreTelegram();}
+                else if(stop){
+                    try{Mobile.stopProxyMode(target);}finally{if("general".equals(target))closeVPN();}
                 }else{
-                    if(!chosen.equals(mode)&&"general".equals(mode))closeVPN();
-                    mode=chosen;
-                    if("general".equals(mode)&&VpnService.prepare(this)!=null)throw new IllegalStateException("Откройте приложение и разрешите VPN");
-                    Mobile.startMode(1443,0,secret(),false,mode,profile);
-                    if("general".equals(mode)&&tun==null)openVPN();
+                    if("general".equals(target)&&VpnService.prepare(this)!=null)throw new IllegalStateException("Откройте приложение и разрешите VPN");
+                    Mobile.startProxyMode(target);
+                    if("general".equals(target)&&tun==null)openVPN();
                 }
             }catch(Exception e){
-                if("general".equals(mode)){closeVPN();Mobile.pause();}
+                if("general".equals(target)){try{Mobile.stopProxyMode("general");}catch(Exception ignored){}finally{closeVPN();}}
                 startupError=e.getMessage()==null?"Ошибка запуска":e.getMessage();
             }
-            finally {ui.post(()->{if(!destroyed){busy=false;refresh();if(!startupError.isEmpty()&&Mobile.panelAddress().isEmpty())stopSelf(startId);}});}
+            finally {ui.post(()->{if(!destroyed){pending=Math.max(0,pending-1);busy=pending>0;refresh();if(!busy&&!startupError.isEmpty()&&Mobile.panelAddress().isEmpty())stopSelf(startId);}});}
         });
         return START_NOT_STICKY;
     }
@@ -89,15 +104,18 @@ public final class TunnelService extends VpnService {
     }
     private void openVPN() throws Exception {
         Builder builder=new Builder().setSession("TG Tunnel").setMtu(1500)
-            .addAddress("10.231.0.2",30).addRoute("0.0.0.0",0)
+            .addAddress("10.231.0.2",30)
             .addAddress("fd82:7467:7475::2",64).addRoute("::",0)
             .addDisallowedApplication(getPackageName());
+        if(Build.VERSION.SDK_INT>=33){builder.addRoute("0.0.0.0",0);builder.excludeRoute(new IpPrefix(InetAddress.getByName("127.0.0.0"),8));builder.excludeRoute(new IpPrefix(InetAddress.getByName("::1"),128));}
+        else{String[] blocks={"128.0.0.0/1","0.0.0.0/2","64.0.0.0/3","96.0.0.0/4","112.0.0.0/5","120.0.0.0/6","124.0.0.0/7","126.0.0.0/8"};for(String block:blocks){String[] part=block.split("/");builder.addRoute(part[0],Integer.parseInt(part[1]));}}
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
         LinkProperties properties=null;
         try{Network active=cm.getActiveNetwork();properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean dns=false;
-        if(properties!=null)for(InetAddress ip:properties.getDnsServers()){builder.addDnsServer(ip);dns=true;}
-        if(!dns)builder.addDnsServer("1.1.1.1");
+        if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if(ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
+        if(!dns){builder.addDnsServer("1.1.1.1");builder.addDnsServer("9.9.9.9");}
+        Mobile.setSocketProtector(fd->protect((int)fd));
         tun=builder.establish();
         if(tun==null)throw new IllegalStateException("Android не создал VPN");
         try{Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{
@@ -110,16 +128,16 @@ public final class TunnelService extends VpnService {
                 if(packages!=null)for(String pkg:packages)if(selected.contains(pkg))return true;
             }catch(Exception ignored){}
             return false;
-        });}catch(Exception e){closeVPN();throw e;}
+        });vpnReady=true;}catch(Exception e){closeVPN();throw e;}
     }
     private void closeVPN(){
-        Mobile.stopVPN();
+        vpnReady=false;Mobile.stopVPN();Mobile.setSocketProtector(null);
         if(tun!=null){try{tun.close();}catch(Exception ignored){}tun=null;}
     }
-    @Override public void onRevoke(){worker.execute(()->{if("general".equals(mode)){closeVPN();Mobile.pause();}ui.post(this::refresh);});}
+    @Override public void onRevoke(){worker.execute(()->{try{Mobile.stopProxyMode("general");}catch(Exception e){startupError=e.getMessage();}finally{closeVPN();}ui.post(this::refresh);});}
     @Override public void onDestroy(){
         destroyed=true;stopping=true;ui.removeCallbacks(tick);
-        worker.execute(()->{try{closeVPN();Mobile.stop();}finally{stopping=false;}});
+        worker.execute(()->{try{Mobile.stop();}finally{closeVPN();stopping=false;}});
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
 }

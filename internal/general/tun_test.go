@@ -62,3 +62,37 @@ func TestTunnelTCPDirect(t *testing.T) {
 		t.Fatalf("%q %v", buf, e)
 	}
 }
+
+func TestTunnelUDPDirect(t *testing.T) {
+	p, e := New(0, Defaults())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = p.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer p.Stop()
+	u, e := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer u.Close()
+	go func() {
+		b := make([]byte, 128)
+		n, a, e := u.ReadFromUDP(b)
+		if e == nil {
+			_, _ = u.WriteToUDP(b[:n], a)
+		}
+	}()
+	a, b := net.Pipe()
+	defer a.Close()
+	go p.ForwardUDP(b, u.LocalAddr().String())
+	a.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, e = a.Write([]byte("dns-test")); e != nil {
+		t.Fatal(e)
+	}
+	data := make([]byte, 8)
+	if _, e = io.ReadFull(a, data); e != nil || string(data) != "dns-test" {
+		t.Fatalf("UDP echo: %q %v", data, e)
+	}
+}

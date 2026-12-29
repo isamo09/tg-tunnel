@@ -22,3 +22,7 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .native-shell #mode-button{pointer-events:none}.native-shell #mode-chevron,.native-shell #mode-list{display:none!important}.native-shell header .brand{visibility:hidden}.native-shell #native-rules{margin-top:12px}
 
 #download-progress{width:100%;height:10px;accent-color:var(--accent);margin-top:12px}#background-tg{color:var(--accent);font-weight:600}
+
+.native-shell main>header{display:none!important}.native-shell main{padding-top:8px}.native-shell .settings-menu{display:none!important}
+
+.mode-live{display:block;color:var(--muted);font-size:11px;font-weight:400;margin-top:3px}.mode-live.live{color:var(--accent)}#last-checked:empty{display:none}

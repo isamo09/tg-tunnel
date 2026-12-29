@@ -202,7 +202,11 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 				w.WriteHeader(403)
 				return
 			}
-			result, e := version.CheckChannel(r.Context(), r.URL.Query().Get("channel"))
+			check := version.CheckChannel
+			if r.URL.Query().Get("fresh") == "1" {
+				check = version.CheckChannelFresh
+			}
+			result, e := check(r.Context(), r.URL.Query().Get("channel"))
 			if e != nil {
 				http.Error(w, e.Error(), 502)
 				return

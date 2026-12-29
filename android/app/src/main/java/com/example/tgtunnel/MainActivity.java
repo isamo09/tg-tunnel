@@ -37,7 +37,7 @@ public final class MainActivity extends Activity {
     private static final int BG=0xff10141c, CARD=0xff181f2a, LINE=0xff303a49, TEXT=0xffecf0f8, MUTED=0xffa1adbf, ACCENT=0xffa2eacc, INK=0xff123628;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private static final int PURPLE=0xffd1b3f6, PURPLE_INK=0xff35204d;
-    private SharedPreferences modePrefs; private boolean modeDialogOpen=false,restoreChecked=false;
+    private SharedPreferences modePrefs; private boolean modeDialogOpen=false,restoreChecked=false,rulesLoading=false;
     private TextView modeButton,emptyTitle,emptyDesc,rulesButton;
     private WebView web; private LinearLayout empty,root; private TextView status,updateInfo,serviceButton,emptyButton,updateButton; private String current="";
     private SharedPreferences prefs; private volatile String webUpdateStatus=""; private boolean visible=false,busy=false,starting=false; private long startedAt,lastCheck=0;
@@ -45,7 +45,8 @@ public final class MainActivity extends Activity {
         String address=Mobile.panelAddress();boolean active=!address.isEmpty();
         if(!address.equals(current)){current=address;web.loadUrl(active?current:"about:blank");web.setVisibility(active?View.VISIBLE:View.GONE);empty.setVisibility(active?View.GONE:View.VISIBLE);}
         if(active||!TunnelService.startupError.isEmpty()||SystemClock.elapsedRealtime()-startedAt>15000)starting=false;
-        status.setText(!TunnelService.startupError.isEmpty()?TunnelService.startupError:active?(Mobile.running()?"●  Прокси запущен":"○  Прокси приостановлен"):starting?"◌  Запуск…":TunnelService.startupError.isEmpty()?"○  Служба остановлена":TunnelService.startupError);
+        boolean tg=TunnelService.telegramRunning(),vpn=TunnelService.vpnReady;
+        status.setText(!TunnelService.startupError.isEmpty()?TunnelService.startupError:starting?"◌  Запуск…":(tg?"● TG":"○ TG")+"    "+(vpn?"● VPN":"○ VPN"));
         boolean general=isGeneral();status.setTextColor(active?(general?0xffd1b3f6:ACCENT):MUTED);serviceButton.setText(active?"Выйти из службы":starting?"Запуск…":"Запустить");serviceButton.setVisibility(active?View.VISIBLE:View.GONE);serviceButton.setEnabled(!starting);emptyButton.setEnabled(!starting&&!TunnelService.stopping);emptyButton.setText(starting?"Запуск…":general?"Запустить VPN":"Запустить прокси");
         String progress=Mobile.updateProgress();if(!progress.isEmpty()){updateInfo.setText(progress);webUpdateStatus=progress;}
         if(visible&&!busy&&SystemClock.elapsedRealtime()-lastCheck>30*60*1000L)check(false);
@@ -85,12 +86,17 @@ public final class MainActivity extends Activity {
         if(modeDialogOpen||starting)return;
         modeDialogOpen=true;LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(22),dp(20),dp(18));c.setBackground(shape(CARD,LINE,20));
         c.addView(text("Выберите режим",23,TEXT,true));
-        TextView note=text("Настройки сохраняются отдельно. Служба запускается только по кнопке.",14,MUTED,false);note.setPadding(0,dp(8),0,dp(14));c.addView(note);
+        TextView note=text("Выбранный режим отмечен галочкой. Цветная точка означает, что туннель работает.",14,MUTED,false);note.setPadding(0,dp(8),0,dp(14));c.addView(note);
         Dialog dialog=styledDialog(c,false);dialog.setCancelable(!first);dialog.setOnDismissListener(x->modeDialogOpen=false);
         for(String mode:new String[]{"telegram","general"}){
             boolean g=mode.equals("general");boolean selected=mode.equals(modePrefs.getString("mode",""));
             LinearLayout tile=new LinearLayout(this);tile.setOrientation(1);tile.setPadding(dp(15),dp(15),dp(15),dp(15));tile.setBackground(shape(g?0xff30243f:0xff1d352e,selected?(g?PURPLE:ACCENT):LINE,14));
-            tile.addView(text((selected?"✓  ":"")+(g?"Общий VPN":"TG прокси"),18,g?PURPLE:ACCENT,true));
+            LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView label=text(g?"Общий VPN":"TG прокси",18,g?PURPLE:ACCENT,true);top.addView(label,new LinearLayout.LayoutParams(0,-2,1));
+            if(selected){TextView tag=text("✓  Выбран",12,g?PURPLE:ACCENT,true);tag.setPadding(dp(9),dp(5),dp(9),dp(5));tag.setBackground(shape(g?0xff443158:0xff28463b,0,9));top.addView(tag);}
+            tile.addView(top);
+            boolean running=g?TunnelService.vpnReady:TunnelService.telegramRunning();
+            TextView live=text(running?"● Работает":"○ Остановлен",13,running?(g?PURPLE:ACCENT):MUTED,true);live.setPadding(0,dp(8),0,0);tile.addView(live);
             TextView desc=text(g?"Сайты и приложения · системный туннель":"MTProto для Telegram",13,MUTED,false);desc.setPadding(0,dp(4),0,0);tile.addView(desc);
             LinearLayout.LayoutParams l=lp(-1,-2);l.bottomMargin=dp(10);c.addView(tile,l);
             tile.setOnClickListener(v->{if(!selected){
@@ -104,10 +110,39 @@ public final class MainActivity extends Activity {
     private CheckBox checkbox(String label, boolean checked){
         CheckBox b=new CheckBox(this);b.setText(label);b.setTextColor(TEXT);b.setTextSize(15);b.setButtonTintList(ColorStateList.valueOf(PURPLE));b.setChecked(checked);b.setMinHeight(dp(44));return b;
     }
+    private static final class AppEntry {
+        final String pkg,label;final android.graphics.drawable.Drawable icon;
+        AppEntry(String p,String l,android.graphics.drawable.Drawable i){pkg=p;label=l;icon=i;}
+    }
     private void rulesScreen(){
-        if(!isGeneral())return;
+        if(!isGeneral()||rulesLoading||isDestroyed())return;
+        rulesLoading=true;
+        LinearLayout loading=new LinearLayout(this);loading.setOrientation(1);loading.setGravity(Gravity.CENTER);loading.setPadding(dp(25),dp(28),dp(25),dp(24));loading.setBackground(shape(CARD,LINE,20));
+        ProgressBar spinner=new ProgressBar(this);spinner.setIndeterminateTintList(ColorStateList.valueOf(PURPLE));loading.addView(spinner,lp(dp(44),dp(44)));
+        TextView title=text("Сканирование приложений",19,TEXT,true);title.setGravity(Gravity.CENTER);title.setPadding(0,dp(18),0,dp(6));loading.addView(title);
+        TextView count=text("Загрузка правил и списка приложений…",14,MUTED,false);count.setGravity(Gravity.CENTER);loading.addView(count);
+        Dialog dialog=styledDialog(loading,false);dialog.setOnDismissListener(d->rulesLoading=false);
+        dialog.show();dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(440)),-2);
+        new Thread(()->{
+            try{
+                JSONObject data=new JSONObject(Mobile.generalRules(profile()));
+                PackageManager pm=getPackageManager();List<ResolveInfo> found=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);
+                List<AppEntry> result=new ArrayList<>();HashSet<String> seen=new HashSet<>();int n=0;
+                for(ResolveInfo info:found){
+                    String pkg=info.activityInfo.packageName;if(pkg.equals(getPackageName())||!seen.add(pkg))continue;
+                    android.graphics.drawable.Drawable icon=null;try{icon=info.loadIcon(pm);}catch(Exception ignored){}
+                    result.add(new AppEntry(pkg,info.loadLabel(pm).toString(),icon));
+                    if(++n%8==0){final int scanned=n;runOnUiThread(()->{if(dialog.isShowing())count.setText("Найдено приложений: "+scanned);});}
+                }
+                result.sort(Comparator.comparing(x->x.label.toLowerCase(Locale.ROOT)));
+                runOnUiThread(()->{if(isDestroyed()||!dialog.isShowing())return;dialog.dismiss();showRules(data,result);});
+            }catch(Exception e){runOnUiThread(()->{if(isDestroyed()||!dialog.isShowing())return;dialog.dismiss();Toast.makeText(this,"Не удалось загрузить список: "+e.getMessage(),Toast.LENGTH_LONG).show();});}
+        },"app-scan").start();
+    }
+    private void showRules(JSONObject data,List<AppEntry> found){
+        if(!isGeneral()||isDestroyed())return;
         try{
-            JSONObject data=new JSONObject(Mobile.generalRules(profile()));JSONObject rules=data.getJSONObject("rules");JSONArray presets=data.getJSONArray("presets");
+            JSONObject rules=data.getJSONObject("rules");JSONArray presets=data.getJSONArray("presets");
             LinearLayout screen=new LinearLayout(this);screen.setOrientation(1);screen.setBackgroundColor(BG);screen.setPadding(dp(16),dp(16),dp(16),dp(16));
             if(Build.VERSION.SDK_INT>=35)screen.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(dp(16)+a.left,dp(16)+a.top,dp(16)+a.right,dp(16)+a.bottom);return i;});
             LinearLayout head=new LinearLayout(this);head.setGravity(Gravity.CENTER_VERTICAL);TextView title=text("Маршрутизация",23,TEXT,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView close=button("×",false);head.addView(close);screen.addView(head);
@@ -123,16 +158,17 @@ public final class MainActivity extends Activity {
             body.addView(text("Обработка TLS",18,PURPLE,true));RadioGroup tech=new RadioGroup(this);String[] codes={"records","split","direct"},names={"Разделение TLS-записи","Разделение TCP-записи","Без обработки"};for(int i=0;i<3;i++){RadioButton b=new RadioButton(this);b.setId(View.generateViewId());b.setTextColor(TEXT);b.setButtonTintList(ColorStateList.valueOf(PURPLE));b.setText(names[i]);b.setTag(codes[i]);tech.addView(b);if(codes[i].equals(rules.optString("technique")))tech.check(b.getId());}body.addView(tech);
             body.addView(text("Установленные приложения",18,PURPLE,true));body.addView(text(Build.VERSION.SDK_INT>=29?"Отмеченные приложения: обработка TLS независимо от домена. Остальной трафик — по списку сервисов.":"Выбор приложений требует Android 10; правила доменов работают отдельно.",13,MUTED,false));
             Set<String> selectedApps=new HashSet<>(modePrefs.getStringSet("apps",Collections.emptySet()));EditText search=new EditText(this);search.setSingleLine(true);search.setTextColor(TEXT);search.setHintTextColor(MUTED);search.setHint("Поиск приложения");body.addView(search);
-            LinearLayout apps=new LinearLayout(this);apps.setOrientation(1);body.addView(apps);PackageManager pm=getPackageManager();List<ResolveInfo> found=pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0);found.sort(Comparator.comparing(x->x.loadLabel(pm).toString().toLowerCase(Locale.ROOT)));HashSet<String> shown=new HashSet<>();ArrayList<CheckBox> boxes=new ArrayList<>();
-            for(ResolveInfo info:found){String pkg=info.activityInfo.packageName;if(pkg.equals(getPackageName())||!shown.add(pkg))continue;CheckBox b=checkbox(info.loadLabel(pm)+"\n"+pkg,selectedApps.contains(pkg));b.setEnabled(Build.VERSION.SDK_INT>=29);LinearLayout appRow=new LinearLayout(this);appRow.setGravity(Gravity.CENTER_VERTICAL);ImageView appIcon=new ImageView(this);try{appIcon.setImageDrawable(info.loadIcon(pm));}catch(Exception ignored){}appRow.addView(appIcon,lp(dp(36),dp(36)));appRow.addView(b,new LinearLayout.LayoutParams(0,-2,1));appRow.setOnClickListener(v->{if(b.isEnabled())b.toggle();});apps.addView(appRow);boxes.add(b);b.setOnCheckedChangeListener((v,on)->{if(on)selectedApps.add(pkg);else selectedApps.remove(pkg);});}
+            LinearLayout apps=new LinearLayout(this);apps.setOrientation(1);body.addView(apps);ArrayList<CheckBox> boxes=new ArrayList<>();
+            for(AppEntry info:found){String pkg=info.pkg;CheckBox b=checkbox(info.label+"\n"+pkg,selectedApps.contains(pkg));b.setEnabled(Build.VERSION.SDK_INT>=29);LinearLayout appRow=new LinearLayout(this);appRow.setGravity(Gravity.CENTER_VERTICAL);ImageView appIcon=new ImageView(this);appIcon.setImageDrawable(info.icon);appRow.addView(appIcon,lp(dp(36),dp(36)));appRow.addView(b,new LinearLayout.LayoutParams(0,-2,1));appRow.setOnClickListener(v->{if(b.isEnabled())b.toggle();});apps.addView(appRow);boxes.add(b);b.setOnCheckedChangeListener((v,on)->{if(on)selectedApps.add(pkg);else selectedApps.remove(pkg);});}
             search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){String q=s.toString().toLowerCase(Locale.ROOT);for(CheckBox cb:boxes)((View)cb.getParent()).setVisibility(cb.getText().toString().toLowerCase(Locale.ROOT).contains(q)?View.VISIBLE:View.GONE);}public void afterTextChanged(Editable e){}});
             TextView save=button("Сохранить правила",true);save.setTextColor(PURPLE_INK);save.setBackground(shape(PURPLE,0,12));screen.addView(save);save.setOnClickListener(v->{try{String val=input.getText().toString().trim();if(!val.isEmpty()&&!custom.contains(val))custom.add(val);JSONObject cfg=new JSONObject();cfg.put("groups",new JSONArray(selectedGroups));cfg.put("custom",new JSONArray(custom));RadioButton checked=tech.findViewById(tech.getCheckedRadioButtonId());cfg.put("technique",checked==null?"records":checked.getTag());Mobile.saveGeneralRules(profile(),cfg.toString());modePrefs.edit().putStringSet("apps",selectedApps).apply();dialog.dismiss();Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
-            dialog.show();dialog.getWindow().setLayout(-1,-1);
+            dialog.show();dialog.getWindow().setLayout(-1,-1);body.setAlpha(0f);body.animate().alpha(1f).setDuration(220).start();
         }catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
     }
     private final class NativeBridge {
         @JavascriptInterface public void openRules(){runOnUiThread(()->rulesScreen());}
-        @JavascriptInterface public void toggleService(){runOnUiThread(()->{if(Mobile.running())startService(new Intent(MainActivity.this,TunnelService.class).setAction(TunnelService.STOP));else startSelected();});}
+        @JavascriptInterface public boolean vpnReady(){return TunnelService.vpnReady;}
+        @JavascriptInterface public void toggleService(){runOnUiThread(()->{if("general".equals(modePrefs.getString("mode","telegram"))?TunnelService.vpnReady:Mobile.running())startService(new Intent(MainActivity.this,TunnelService.class).setAction(TunnelService.STOP));else startSelected();});}
         @JavascriptInterface public void wifiSettings(){runOnUiThread(()->{try{startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));}catch(Exception ignored){}});}
         @JavascriptInterface public void haptic(boolean down){runOnUiThread(()->MainActivity.this.haptic(web,down));}
         @JavascriptInterface public String getChannel(){return channel();}
@@ -147,7 +183,7 @@ public final class MainActivity extends Activity {
         }
         @JavascriptInterface public void setChannel(String value){if("stable".equals(value)||"prerelease".equals(value))prefs.edit().putString("channel",value).apply();}
         @JavascriptInterface public void openUpdate(String value){setChannel(value);runOnUiThread(()->check(true));}
-        @JavascriptInterface public void copyLink(String value){runOnUiThread(()->{try{JSONObject state=new JSONObject(Mobile.status());String actual=state.optString("link");JSONObject general=state.optJSONObject("general");boolean permitted=value!=null&&(value.equals(actual)&&value.startsWith("tg://proxy?")||"general".equals(state.optString("mode"))&&general!=null&&(value.equals("127.0.0.1:"+general.optInt("port"))||value.equals("127.0.0.1:"+general.optInt("appPort"))));if(permitted){android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("TG Tunnel",value));}}catch(Exception ignored){}});}
+        @JavascriptInterface public void copyLink(String value){runOnUiThread(()->{try{JSONObject state=new JSONObject(Mobile.status());String actual=state.optString("link");JSONObject tg=state.optJSONObject("telegram");if(tg!=null&&tg.optBoolean("running"))actual=tg.optString("link",actual);JSONObject general=state.optJSONObject("general");boolean permitted=value!=null&&(value.equals(actual)&&value.startsWith("tg://proxy?")||"general".equals(state.optString("mode"))&&general!=null&&(value.equals("127.0.0.1:"+general.optInt("port"))||value.equals("127.0.0.1:"+general.optInt("appPort"))));if(permitted){android.content.ClipboardManager c=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);c.setPrimaryClip(ClipData.newPlainText("TG Tunnel",value));}}catch(Exception ignored){}});}
     }
     private LinearLayout.LayoutParams lp(int w,int h){return new LinearLayout.LayoutParams(w,h);}
     private void toggle(){
@@ -166,30 +202,62 @@ public final class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
         try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.START));}catch(Exception e){starting=false;Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
     }
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==501&&result==RESULT_OK)startServiceCommand();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==501&&result==RESULT_OK)startServiceCommand();if(request==502&&result==RESULT_OK)startVPNFromNotification();}
     @Override public void onCreate(Bundle state){super.onCreate(state);prefs=getSharedPreferences("updates",MODE_PRIVATE);modePrefs=getSharedPreferences("tunnel",MODE_PRIVATE);getWindow().setStatusBarColor(BG);getWindow().setNavigationBarColor(BG);root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(BG);
         // Respect system bars on Android 15 (edge-to-edge) without obscuring controls.
         if(Build.VERSION.SDK_INT>=35)root.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(a.left,a.top,a.right,a.bottom);return i;});
         LinearLayout header=new LinearLayout(this);header.setGravity(Gravity.CENTER_VERTICAL);header.setPadding(dp(16),dp(11),dp(16),dp(10));ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.ic_tunnel);header.addView(icon,lp(dp(44),dp(44)));
-        LinearLayout branding=new LinearLayout(this);branding.setOrientation(LinearLayout.VERTICAL);branding.setPadding(dp(11),0,0,0);modeButton=text("TG Tunnel  ⌄",19,TEXT,true);modeButton.setOnClickListener(v->chooseMode(!modePrefs.contains("mode")));branding.addView(modeButton);status=text("○  Служба остановлена",12,MUTED,false);branding.addView(status);header.addView(branding,new LinearLayout.LayoutParams(0,-2,1));updateButton=button("⋮",false);header.addView(updateButton,lp(-2,-2));updateButton.setOnClickListener(v->nativeSettings());root.addView(header);
+        LinearLayout branding=new LinearLayout(this);branding.setOrientation(LinearLayout.VERTICAL);branding.setPadding(dp(11),0,0,0);modeButton=text("TG Tunnel  ⌄",19,TEXT,true);modeButton.setOnClickListener(v->chooseMode(!modePrefs.contains("mode")));branding.addView(modeButton);status=text("○  Служба остановлена",12,MUTED,false);branding.addView(status);header.addView(branding,new LinearLayout.LayoutParams(0,-2,1));updateButton=button("⋮",false);updateButton.setTextSize(25);updateButton.setPadding(0,0,0,0);updateButton.setContentDescription("Параметры");header.addView(updateButton,lp(dp(48),dp(48)));updateButton.setOnClickListener(v->nativeSettings());root.addView(header);
         LinearLayout bar=new LinearLayout(this);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(16),0,dp(16),dp(10));serviceButton=button("Запустить",true);bar.addView(serviceButton,new LinearLayout.LayoutParams(0,-2,1));TextView spacer=text("",12,MUTED,false);bar.addView(spacer,lp(dp(10),1));updateInfo=text(Mobile.currentVersion(),12,MUTED,false);updateInfo.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);bar.addView(updateInfo,new LinearLayout.LayoutParams(0,-2,1));root.addView(bar);serviceButton.setVisibility(View.GONE);serviceButton.setOnClickListener(v->toggle());
         empty=new LinearLayout(this);empty.setOrientation(LinearLayout.VERTICAL);empty.setGravity(Gravity.CENTER);empty.setPadding(dp(30),dp(24),dp(30),dp(24));ImageView big=new ImageView(this);big.setImageResource(R.drawable.ic_tunnel);empty.addView(big,lp(dp(112),dp(112)));emptyTitle=text("Подключение Telegram",24,TEXT,true);TextView title=emptyTitle;title.setGravity(Gravity.CENTER);LinearLayout.LayoutParams tp=lp(-1,-2);tp.topMargin=dp(22);empty.addView(title,tp);emptyDesc=text("Запустите локальный прокси. Панель подключения и статистика появятся здесь.",15,MUTED,false);TextView desc=emptyDesc;desc.setGravity(Gravity.CENTER);LinearLayout.LayoutParams dd=lp(-1,-2);dd.topMargin=dp(8);empty.addView(desc,dd);emptyButton=button("Запустить прокси",true);LinearLayout.LayoutParams ep=lp(-1,-2);ep.topMargin=dp(24);empty.addView(emptyButton,ep);emptyButton.setOnClickListener(v->toggle());rulesButton=button("Приложения и сайты",false);LinearLayout.LayoutParams rp=lp(-1,-2);rp.topMargin=dp(10);empty.addView(rulesButton,rp);rulesButton.setOnClickListener(v->rulesScreen());root.addView(empty,new LinearLayout.LayoutParams(-1,0,1));
         web=new WebView(this);web.setBackgroundColor(BG);web.setVisibility(View.GONE);web.getSettings().setJavaScriptEnabled(true);web.getSettings().setAllowFileAccess(false);web.getSettings().setAllowContentAccess(false);web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);web.setLongClickable(false);web.setOnLongClickListener(v->true);web.addJavascriptInterface(new NativeBridge(),"TGNative");
         web.setWebViewClient(new WebViewClient(){@Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){Uri uri=req.getUrl();if(req.isForMainFrame()&&isRelease(uri)){openExternal(uri);return true;}if(req.isForMainFrame()&&"tg".equals(uri.getScheme())&&"proxy".equals(uri.getHost())){try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException e){Toast.makeText(MainActivity.this,"Telegram не установлен",Toast.LENGTH_SHORT).show();}return true;}return current.isEmpty()||!uri.toString().startsWith(current);}});
-        root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);paintMode();
+        root.addView(web,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);paintMode();handler.post(()->handleNotificationIntent(getIntent()));
+    }
+    @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);handleNotificationIntent(intent);}
+    private void handleNotificationIntent(Intent intent){
+        if(intent==null||!TunnelService.REQUEST_VPN.equals(intent.getAction()))return;
+        intent.setAction(null);
+        Intent consent=VpnService.prepare(this);if(consent!=null)startActivityForResult(consent,502);else startVPNFromNotification();
+    }
+    private void startVPNFromNotification(){
+        try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.START_VPN));}
+        catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
+    }
+    private LinearLayout settingsRow(String title,String subtitle){
+        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(13),dp(12),dp(13),dp(12));row.setBackground(shape(BG,LINE,14));
+        LinearLayout words=new LinearLayout(this);words.setOrientation(1);words.addView(text(title,15,TEXT,true));
+        if(!subtitle.isEmpty()){TextView detail=text(subtitle,12,MUTED,false);detail.setPadding(0,dp(4),0,0);words.addView(detail);}
+        row.addView(words,new LinearLayout.LayoutParams(0,-2,1));return row;
+    }
+    private void addSettingsRow(LinearLayout parent,LinearLayout row){
+        LinearLayout.LayoutParams l=lp(-1,-2);l.topMargin=dp(8);parent.addView(row,l);
+    }
+    private Switch settingsSwitch(boolean value){
+        Switch sw=new Switch(this);sw.setChecked(value);int accent=isGeneral()?PURPLE:ACCENT;
+        sw.setThumbTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,MUTED}));
+        sw.setTrackTintList(new ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{accent,LINE}));return sw;
     }
     private void nativeSettings(){
-        LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(18),dp(20),dp(18));c.setBackground(shape(CARD,LINE,18));
-        c.addView(text("Параметры",21,TEXT,true));
-        CheckBox keep=checkbox("Не отключать TG прокси",Mobile.keepTelegram(profile()));keep.setButtonTintList(ColorStateList.valueOf(isGeneral()?PURPLE:ACCENT));c.addView(keep);
+        LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(18),dp(18),dp(18),dp(16));c.setBackground(shape(CARD,LINE,22));
+        Dialog dialog=styledDialog(c,false);
+        LinearLayout titleRow=new LinearLayout(this);titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(text("Параметры",22,TEXT,true),new LinearLayout.LayoutParams(0,-2,1));
+        TextView close=button("×",false);close.setContentDescription("Закрыть");titleRow.addView(close,lp(dp(44),dp(44)));close.setOnClickListener(v->dialog.dismiss());c.addView(titleRow);
+        TextView currentMode=text(isGeneral()?"Общий VPN":"TG прокси",13,isGeneral()?PURPLE:ACCENT,true);currentMode.setPadding(0,dp(5),0,dp(8));c.addView(currentMode);
+        LinearLayout keepRow=settingsRow("Не отключать TG прокси","Сохранять Telegram в фоне при смене режима");
+        Switch keep=settingsSwitch(Mobile.keepTelegram(profile()));keepRow.addView(keep);addSettingsRow(c,keepRow);keepRow.setOnClickListener(v->keep.toggle());
         keep.setOnCheckedChangeListener((b,on)->{try{Mobile.setKeepTelegram(profile(),on);}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
-        TextView note=text("Если Telegram-прокси был запущен, он сохраняется в другом режиме и восстанавливается после открытия приложения. Ручной стоп запоминается.",13,MUTED,false);c.addView(note);
-        Dialog dialog=styledDialog(c,false);TextView updates=button("Обновления",false);c.addView(updates);updates.setOnClickListener(v->{dialog.dismiss();if(!current.isEmpty())web.evaluateJavascript("window.openTGSettings('updates')",null);else updateSettings();});
+        LinearLayout debugRow=settingsRow("Режим Debug","Расширенная диагностика и маршруты");Switch debug=settingsSwitch(prefs.getBoolean("debug",false));debugRow.addView(debug);addSettingsRow(c,debugRow);debugRow.setOnClickListener(v->debug.toggle());debug.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean("debug",on).apply());
+        LinearLayout routes=settingsRow(isGeneral()?"Приложения и сайты":"Активный маршрут",isGeneral()?"Настроить обработку трафика":"Выбрать транспорт Telegram");
+        routes.addView(text("›",24,MUTED,true));addSettingsRow(c,routes);routes.setOnClickListener(v->{dialog.dismiss();if(isGeneral())rulesScreen();else if(!current.isEmpty())web.evaluateJavascript("window.openTGSettings('routes')",null);else Toast.makeText(this,"Запустите TG прокси для выбора маршрута",Toast.LENGTH_SHORT).show();});
+        LinearLayout updates=settingsRow("Обновления",("stable".equals(channel())?"Стабильный канал":"Все версии")+"  ·  "+Mobile.currentVersion());updates.addView(text("›",24,MUTED,true));addSettingsRow(c,updates);updates.setOnClickListener(v->{dialog.dismiss();if(!current.isEmpty())web.evaluateJavascript("window.openTGSettings('updates');document.getElementById('check-update').click()",null);else updateSettings();});
         dialog.show();dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(480)),-2);
+        c.setAlpha(0f);c.setTranslationY(dp(8));c.animate().alpha(1f).translationY(0).setDuration(170).start();
     }
     private String channel(){return prefs.getString("channel",Mobile.defaultChannel());}
-    private void updateSettings(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(22),dp(12),dp(22),dp(8));content.addView(text("Канал обновлений",15,TEXT,true));RadioGroup group=new RadioGroup(this);RadioButton stable=new RadioButton(this);stable.setText("Релизы — стабильные версии");stable.setId(View.generateViewId());RadioButton preview=new RadioButton(this);preview.setText("Все версии — релизы и пререлизы");preview.setId(View.generateViewId());group.addView(stable);group.addView(preview);group.check(channel().equals("stable")?stable.getId():preview.getId());content.addView(group);Switch automatic=new Switch(this);automatic.setText("Автоматически скачивать обновления");automatic.setChecked(prefs.getBoolean("auto",false));content.addView(automatic);TextView note=text("Android всегда запрашивает подтверждение установки. Понижение версии автоматически не выполняется.",13,MUTED,false);content.addView(note);new AlertDialog.Builder(this).setTitle("Обновления").setView(content).setNegativeButton("Закрыть",null).setPositiveButton("Проверить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).setNeutralButton("Сохранить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(false);}).show();}
-    private void check(boolean manual){if(busy)return;busy=true;lastCheck=SystemClock.elapsedRealtime();updateInfo.setText("Проверка…");String selected=channel();new Thread(()->{try{JSONObject result=new JSONObject(Mobile.checkChannel(selected));runOnUiThread(()->{if(isDestroyed())return;busy=false;String latest=result.optString("latest");boolean available=result.optBoolean("available");updateInfo.setText(available?"Доступна "+latest:Mobile.currentVersion());if(!visible||!selected.equals(channel()))return;if(available&&!result.optString("download").isEmpty()&&!manual&&prefs.getBoolean("auto",false)&&!latest.equals(prefs.getString("offered",""))){download(selected,latest);return;}if(manual){AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Обновления").setMessage(latest.isEmpty()?"В этом канале пока нет публикаций":available?"Доступна "+latest+"\nУстановлена "+Mobile.currentVersion():"Новых версий нет. Последняя: "+latest).setNegativeButton("Закрыть",null);if(available&&!result.optString("download").isEmpty())dialog.setPositiveButton("Установить",(d,w)->download(selected,latest));else if(!latest.isEmpty()&&!latest.equals(Mobile.currentVersion()))dialog.setPositiveButton("Открыть релиз",(d,w)->openExternal(Uri.parse(result.optString("url"))));dialog.show();}});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;updateInfo.setText(Mobile.currentVersion());if(manual)Toast.makeText(this,"Не удалось проверить обновления",Toast.LENGTH_LONG).show();});}},"update-check").start();}
+    private void updateSettings(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(22),dp(12),dp(22),dp(8));content.addView(text("Канал обновлений",15,TEXT,true));RadioGroup group=new RadioGroup(this);RadioButton stable=new RadioButton(this);stable.setText("Релизы — стабильные версии");stable.setId(View.generateViewId());RadioButton preview=new RadioButton(this);preview.setText("Все версии — релизы и пререлизы");preview.setId(View.generateViewId());group.addView(stable);group.addView(preview);group.check(channel().equals("stable")?stable.getId():preview.getId());content.addView(group);Switch automatic=new Switch(this);automatic.setText("Автоматически скачивать обновления");automatic.setChecked(prefs.getBoolean("auto",false));content.addView(automatic);TextView note=text("Android всегда запрашивает подтверждение установки. Понижение версии автоматически не выполняется.",13,MUTED,false);content.addView(note);new AlertDialog.Builder(this).setTitle("Обновления").setView(content).setNegativeButton("Закрыть",null).setPositiveButton("Проверить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).setNeutralButton("Сохранить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).show();}
+    private void check(boolean manual){if(busy)return;busy=true;lastCheck=SystemClock.elapsedRealtime();updateInfo.setText("Проверка…");String selected=channel();new Thread(()->{try{JSONObject result=new JSONObject(manual?Mobile.checkChannelFresh(selected):Mobile.checkChannel(selected));runOnUiThread(()->{if(isDestroyed())return;busy=false;String latest=result.optString("latest");boolean available=result.optBoolean("available");prefs.edit().putString("lastChecked",result.optString("checkedAt")).apply();updateInfo.setText(available?"Доступна "+latest:Mobile.currentVersion());if(!visible||!selected.equals(channel()))return;if(available&&!result.optString("download").isEmpty()&&!manual&&prefs.getBoolean("auto",false)&&!latest.equals(prefs.getString("offered",""))){download(selected,latest);return;}if(manual){AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Обновления").setMessage(latest.isEmpty()?"В этом канале пока нет публикаций":available?"Доступна "+latest+"\nУстановлена "+Mobile.currentVersion():"Новых версий нет. Последняя: "+latest).setNegativeButton("Закрыть",null);if(available&&!result.optString("download").isEmpty())dialog.setPositiveButton("Установить",(d,w)->download(selected,latest));else if(!latest.isEmpty()&&!latest.equals(Mobile.currentVersion()))dialog.setPositiveButton("Открыть релиз",(d,w)->openExternal(Uri.parse(result.optString("url"))));dialog.show();}});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;updateInfo.setText(Mobile.currentVersion());if(manual)Toast.makeText(this,"Не удалось проверить обновления",Toast.LENGTH_LONG).show();});}},"update-check").start();}
     private String pendingVersion=""; private void download(String selected,String latest){download(selected,latest,false);} private void download(String selected,String latest,boolean candidate){if(busy)return;busy=true;webUpdateStatus="Загрузка и проверка APK…";updateInfo.setText("Загрузка…");new Thread(()->{try{File stage=new File(candidate?Mobile.downloadCandidate(selected,getCacheDir().getAbsolutePath(),latest):Mobile.downloadUpdate(selected,getCacheDir().getAbsolutePath(),latest));File dest=new File(getCacheDir(),"verified-update.apk");if(!stage.renameTo(dest)){stage.delete();throw new IllegalStateException("Не удалось сохранить APK");}validateUpdate(dest);runOnUiThread(()->{if(isDestroyed())return;busy=false;pendingVersion=latest;webUpdateStatus="Подпись, пакет и versionCode совместимы: "+latest;updateInfo.setText("Готово: "+latest);if(visible)install();});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;webUpdateStatus=e.getMessage()==null?"Ошибка проверки APK":e.getMessage();updateInfo.setText("APK несовместим или недоступен");if(current.isEmpty())Toast.makeText(this,webUpdateStatus,Toast.LENGTH_LONG).show();});}},"update-download").start();}
     private long versionCode(PackageInfo p){return Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;}
     private Signature[] signatures(PackageInfo p){return Build.VERSION.SDK_INT>=28?(p.signingInfo==null?null:p.signingInfo.getApkContentsSigners()):p.signatures;}

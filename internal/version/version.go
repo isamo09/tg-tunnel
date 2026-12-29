@@ -32,6 +32,7 @@ type Result struct {
 	URL       string `json:"url"`
 	Download  string `json:"download,omitempty"`
 	Asset     string `json:"asset,omitempty"`
+	CheckedAt string `json:"checkedAt,omitempty"`
 }
 type release struct {
 	Tag        string `json:"tag_name"`
@@ -150,6 +151,7 @@ func check(ctx context.Context, client *http.Client, url, current, goos, arch, c
 		return out, e
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Cache-Control", "no-cache")
 	req.Header.Set("User-Agent", "TG-Tunnel/"+current)
 	resp, e := client.Do(req)
 	if e != nil {
@@ -209,10 +211,29 @@ func Check(ctx context.Context) (Result, error) { return CheckChannel(ctx, Defau
 
 // CheckChannel selects stable releases only, or all releases including prereleases.
 func CheckChannel(ctx context.Context, channel string) (Result, error) {
+	return checkChannel(ctx, channel, false)
+}
+
+// CheckChannelFresh bypasses the in-process cache for explicit user actions.
+func CheckChannelFresh(ctx context.Context, channel string) (Result, error) {
+	return checkChannel(ctx, channel, true)
+}
+func checkChannel(ctx context.Context, channel string, force bool) (Result, error) {
 	channel, e := NormalizeChannel(channel)
 	if e != nil {
 		return Result{}, e
 	}
+	return checkCached(channel, force, func() (Result, error) {
+		client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if r.URL.Scheme != "https" || !strings.EqualFold(r.URL.Host, "api.github.com") || len(via) > 3 {
+				return fmt.Errorf("unexpected redirect")
+			}
+			return nil
+		}}
+		return check(ctx, client, endpoint, Current, runtime.GOOS, runtime.GOARCH, channel)
+	})
+}
+func checkCached(channel string, force bool, fetch func() (Result, error)) (Result, error) {
 	cache.Lock()
 	defer cache.Unlock()
 	item := cache.items[channel]
@@ -220,16 +241,14 @@ func CheckChannel(ctx context.Context, channel string) (Result, error) {
 	if item.err != nil {
 		ttl = time.Minute
 	}
-	if time.Since(item.at) < ttl {
+	if !force && time.Since(item.at) < ttl {
 		return item.result, item.err
 	}
-	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if r.URL.Scheme != "https" || !strings.EqualFold(r.URL.Host, "api.github.com") || len(via) > 3 {
-			return fmt.Errorf("unexpected redirect")
-		}
-		return nil
-	}}
-	result, e := check(ctx, client, endpoint, Current, runtime.GOOS, runtime.GOARCH, channel)
-	cache.items[channel] = cached{time.Now(), result, e}
+	result, e := fetch()
+	now := time.Now()
+	if e == nil {
+		result.CheckedAt = now.UTC().Format(time.RFC3339)
+	}
+	cache.items[channel] = cached{now, result, e}
 	return result, e
 }
