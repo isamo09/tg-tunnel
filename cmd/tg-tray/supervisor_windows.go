@@ -29,14 +29,33 @@ func supervise() bool {
 		if h == 0 {
 			return true
 		}
-		defer call(kernel, "CloseHandle", h)
+		defer func() {
+			if h != 0 {
+				call(kernel, "CloseHandle", h)
+			}
+		}()
 		if e == syscall.Errno(183) {
-			return true
+			call(kernel, "CloseHandle", h)
+			h = 0
+			for i := 0; i < 8; i++ {
+				time.Sleep(250 * time.Millisecond)
+				hh, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, ptr(name))
+				if hh != 0 && err != syscall.Errno(183) {
+					h = hh
+					break
+				}
+				if hh != 0 {
+					call(kernel, "CloseHandle", hh)
+				}
+			}
+			if h == 0 {
+				return true
+			}
 		}
 		var failures []time.Time
 		for {
 			cmd := exec.Command(target, append([]string{"--tg-worker"}, os.Args[3:]...)...)
-			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+			// GUI worker needs its initial ShowWindow; do not pass SW_HIDE.
 			if len(failures) > 0 {
 				cmd.Env = append(os.Environ(), "TG_TUNNEL_RECOVERY=1")
 			}

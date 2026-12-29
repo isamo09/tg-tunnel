@@ -197,19 +197,28 @@ func main() {
 		defer ui.Close()
 	}
 	fmt.Println("TG Tunnel", version.Current)
-	fmt.Printf("%s: 127.0.0.1:%d\n", m.Status().Mode, m.Status().Port)
+	fmt.Printf("Mode: %s\n", *mode)
+	if m.Status().Telegram.Running {
+		fmt.Printf("MTProto: 127.0.0.1:%d\n", m.Status().Telegram.Port)
+	}
+	if m.Status().General.Running {
+		fmt.Printf("HTTP/HTTPS: 127.0.0.1:%d\n", m.Status().General.Port)
+	}
 	if m.Status().Mode == "general" {
 		fmt.Printf("Per-app HTTP proxy: 127.0.0.1:%d\n", m.Status().General.AppPort)
 	}
-	if m.Status().Mode == "telegram" && *port != 0 && *port != p.Status().Port {
+	if m.Status().Telegram.Running && *port != 0 && *port != p.Status().Port {
 		fmt.Printf("Preferred MTProto port %d unavailable; using %d.\n", *port, p.Status().Port)
 	}
 	if ui != nil {
 		fmt.Println("Open local panel:", ui.URL)
 	} else {
-		if m.Status().Mode == "telegram" {
+		if m.Status().Telegram.Running {
 			fmt.Println("HTTP panel disabled; local MTProto link:", p.Status().Link)
-		} else {
+		}
+		if *mode == "vpn" {
+			fmt.Println("Linux TUN:", *tunInterface)
+		} else if m.Status().General.Running {
 			fmt.Println("HTTP panel disabled; configure your HTTP/HTTPS proxy explicitly.")
 		}
 	}

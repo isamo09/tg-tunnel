@@ -61,7 +61,7 @@ func New(hide, exit func()) (*App, error) {
 		return nil, e
 	}
 	if restoreErr != nil {
-		a.message = "TG: " + restoreErr.Error()
+		a.message = "Восстановление: " + restoreErr.Error()
 	}
 	a.Panel = ui
 	return a, nil
