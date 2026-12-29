@@ -41,8 +41,8 @@ func TestSwitchAndPersist(t *testing.T) {
 	if e = m.Select("general"); e != nil {
 		t.Fatal(e)
 	}
-	if p.Status().Running || m.Status().General.Running {
-		t.Fatal("selection did not stop old proxy")
+	if !p.Status().Running || m.Status().General.Running {
+		t.Fatal("TG should remain running; general must not start")
 	}
 	if e = m.Start(); e != nil {
 		t.Fatal(e)
@@ -55,8 +55,8 @@ func TestSwitchAndPersist(t *testing.T) {
 	if e = m.Select("telegram"); e != nil {
 		t.Fatal(e)
 	}
-	if m.Status().Running || m.Status().General.Running {
-		t.Fatal("switch unexpectedly started proxy")
+	if !m.Status().Running || m.Status().General.Running {
+		t.Fatal("TG background state lost or general still running")
 	}
 	if e = m.Start(); e != nil {
 		t.Fatal(e)
@@ -102,5 +102,80 @@ func TestPresetMigrationOnce(t *testing.T) {
 	}
 	if m.Status().General.Rules.Matches("github.com") {
 		t.Fatal("disabled group re-enabled")
+	}
+}
+
+func TestTGRestoreAndManualStop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "modes.json")
+	newManager := func() *Manager {
+		p, e := core.New(core.Config{})
+		if e != nil {
+			t.Fatal(e)
+		}
+		m, e := New(p, path, "")
+		if e != nil {
+			t.Fatal(e)
+		}
+		return m
+	}
+	m := newManager()
+	if !m.Status().KeepTelegram {
+		t.Fatal("not enabled by default")
+	}
+	if e := m.Select("telegram"); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.Start(); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.Select("general"); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.Start(); e != nil {
+		t.Fatal(e)
+	}
+	if !m.Status().Telegram.Running || !m.Status().General.Running {
+		t.Fatal("both should run")
+	}
+	if e := m.StopSelected(); e != nil {
+		t.Fatal(e)
+	}
+	if !m.Status().Telegram.Running || m.Status().General.Running {
+		t.Fatal("general stop affected Telegram")
+	}
+	m.Stop()
+	m = newManager()
+	if e := m.RestoreTelegram(); e != nil {
+		t.Fatal(e)
+	}
+	if !m.Status().Telegram.Running || m.Status().Running {
+		t.Fatal("restore did not preserve selected mode")
+	}
+	if e := m.Select("telegram"); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.StopSelected(); e != nil {
+		t.Fatal(e)
+	}
+	m.Stop()
+	m = newManager()
+	defer m.Stop()
+	if e := m.RestoreTelegram(); e != nil {
+		t.Fatal(e)
+	}
+	if m.Status().Telegram.Running || m.Status().TelegramWanted {
+		t.Fatal("manual stop forgotten")
+	}
+	if e := m.Start(); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.SetKeepTelegram(false); e != nil {
+		t.Fatal(e)
+	}
+	if e := m.Select("general"); e != nil {
+		t.Fatal(e)
+	}
+	if m.Status().Telegram.Running {
+		t.Fatal("disabled preference ignored")
 	}
 }

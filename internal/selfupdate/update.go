@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-func Prepare(ctx context.Context, r version.Result) (string, error) {
+func Prepare(ctx context.Context, r version.Result, progress ...func(int64, int64)) (string, error) {
 	target, e := os.Executable()
 	if e != nil {
 		return "", e
@@ -18,7 +18,7 @@ func Prepare(ctx context.Context, r version.Result) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	return version.Download(ctx, r, filepath.Dir(target))
+	return version.Download(ctx, r, filepath.Dir(target), progress...)
 }
 
 // Apply installs a previously verified staged file. On success the caller must exit

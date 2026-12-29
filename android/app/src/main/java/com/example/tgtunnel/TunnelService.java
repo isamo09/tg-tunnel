@@ -13,7 +13,7 @@ import mobile.Mobile;
 
 public final class TunnelService extends VpnService {
     private static final String CHANNEL = "tunnel";
-    static final String START="com.example.tgtunnel.START", STOP="com.example.tgtunnel.STOP", EXIT="com.example.tgtunnel.EXIT";
+    static final String START="com.example.tgtunnel.START", STOP="com.example.tgtunnel.STOP", EXIT="com.example.tgtunnel.EXIT", SELECT="com.example.tgtunnel.SELECT", RESTORE="com.example.tgtunnel.RESTORE";
     private static final ExecutorService worker = Executors.newSingleThreadExecutor();
     static volatile String startupError = "";
     static volatile boolean stopping=false;
@@ -53,14 +53,27 @@ public final class TunnelService extends VpnService {
         worker.execute(()->{
             if(destroyed)return;
             try{
-                if(STOP.equals(action)){closeVPN();Mobile.pause();}
-                else{
-                    mode=getSharedPreferences("tunnel",MODE_PRIVATE).getString("mode","telegram");
+                String chosen=getSharedPreferences("tunnel",MODE_PRIVATE).getString("mode","telegram");
+                String profile=new java.io.File(getFilesDir(),"proxy-modes.json").getAbsolutePath();
+                if(STOP.equals(action)){
+                    if("general".equals(mode))closeVPN();
+                    Mobile.pause();
+                }else if(SELECT.equals(action)||RESTORE.equals(action)){
+                    if(!chosen.equals(mode)&&"general".equals(mode))closeVPN();
+                    Mobile.prepareMode(1443,0,secret(),false,chosen,profile);
+                    mode=chosen;
+                    if(RESTORE.equals(action))Mobile.restoreTelegram();
+                }else{
+                    if(!chosen.equals(mode)&&"general".equals(mode))closeVPN();
+                    mode=chosen;
                     if("general".equals(mode)&&VpnService.prepare(this)!=null)throw new IllegalStateException("Откройте приложение и разрешите VPN");
-                    Mobile.startMode(1443,0,secret(),false,mode,new java.io.File(getFilesDir(),"proxy-modes.json").getAbsolutePath());
+                    Mobile.startMode(1443,0,secret(),false,mode,profile);
                     if("general".equals(mode)&&tun==null)openVPN();
                 }
-            }catch(Exception e){closeVPN();Mobile.stop();startupError=e.getMessage()==null?"Ошибка запуска":e.getMessage();}
+            }catch(Exception e){
+                if("general".equals(mode)){closeVPN();Mobile.pause();}
+                startupError=e.getMessage()==null?"Ошибка запуска":e.getMessage();
+            }
             finally {ui.post(()->{if(!destroyed){busy=false;refresh();if(!startupError.isEmpty()&&Mobile.panelAddress().isEmpty())stopSelf(startId);}});}
         });
         return START_NOT_STICKY;
@@ -80,8 +93,8 @@ public final class TunnelService extends VpnService {
             .addAddress("fd82:7467:7475::2",64).addRoute("::",0)
             .addDisallowedApplication(getPackageName());
         ConnectivityManager cm=getSystemService(ConnectivityManager.class);
-        Network active=cm.getActiveNetwork();
-        LinkProperties properties=active==null?null:cm.getLinkProperties(active);
+        LinkProperties properties=null;
+        try{Network active=cm.getActiveNetwork();properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean dns=false;
         if(properties!=null)for(InetAddress ip:properties.getDnsServers()){builder.addDnsServer(ip);dns=true;}
         if(!dns)builder.addDnsServer("1.1.1.1");
@@ -103,7 +116,7 @@ public final class TunnelService extends VpnService {
         Mobile.stopVPN();
         if(tun!=null){try{tun.close();}catch(Exception ignored){}tun=null;}
     }
-    @Override public void onRevoke(){stopSelf();}
+    @Override public void onRevoke(){worker.execute(()->{if("general".equals(mode)){closeVPN();Mobile.pause();}ui.post(this::refresh);});}
     @Override public void onDestroy(){
         destroyed=true;stopping=true;ui.removeCallbacks(tick);
         worker.execute(()->{try{closeVPN();Mobile.stop();}finally{stopping=false;}});

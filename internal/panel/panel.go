@@ -210,7 +210,7 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			json.NewEncoder(w).Encode(result)
 			return
 		}
-		if path == "api/mode" || path == "api/general" {
+		if path == "api/mode" || path == "api/general" || path == "api/keep-telegram" {
 			w.Header().Set("Content-Type", "application/json")
 			if r.Method == "GET" && path == "api/general" {
 				json.NewEncoder(w).Encode(struct {
@@ -230,6 +230,12 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			var e error
 			if path == "api/mode" {
 				e = m.Select(r.URL.Query().Get("mode"))
+			} else if path == "api/keep-telegram" {
+				enabled, err := strconv.ParseBool(r.URL.Query().Get("enabled"))
+				e = err
+				if e == nil {
+					e = m.SetKeepTelegram(enabled)
+				}
 			} else {
 				var rules general.Rules
 				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
@@ -307,7 +313,10 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 						return
 					}
 				} else {
-					m.Stop()
+					if e := m.StopSelected(); e != nil {
+						http.Error(w, e.Error(), 409)
+						return
+					}
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")

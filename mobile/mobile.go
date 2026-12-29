@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
 	"github.com/isamo09/tg-tunnel/internal/general"
@@ -29,41 +30,88 @@ func Start(port int, webPort int, secret string, tcpFallback bool) (string, erro
 func StartMode(port int, webPort int, secret string, tcpFallback bool, mode, profile string) (string, error) {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
+	m, url, e := prepare(port, webPort, secret, tcpFallback, mode, profile)
+	if e != nil {
+		return "", e
+	}
+	if e = m.Start(); e != nil {
+		return "", e
+	}
+	return url, nil
+}
+
+// PrepareMode creates the local panel without starting either proxy.
+func PrepareMode(port int, webPort int, secret string, tcpFallback bool, mode, profile string) (string, error) {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	_, url, e := prepare(port, webPort, secret, tcpFallback, mode, profile)
+	return url, e
+}
+func prepare(port, webPort int, secret string, tcpFallback bool, mode, profile string) (*modes.Manager, string, error) {
 	mu.Lock()
 	existing, existingWeb := proxy, web
 	mu.Unlock()
 	if existing != nil {
 		if e := existing.Select(mode); e != nil {
-			return "", e
+			return nil, "", e
 		}
-		if e := existing.Start(); e != nil {
-			return "", e
-		}
-		return existingWeb.URL, nil
+		return existing, existingWeb.URL, nil
 	}
 	p, e := core.New(core.Config{Port: port, Secret: secret, TCPFallback: tcpFallback, DCIPs: map[int]string{2: "149.154.167.220", 4: "149.154.167.220"}})
 	if e != nil {
-		return "", e
+		return nil, "", e
 	}
 	m, e := modes.New(p, profile, mode)
 	if e != nil {
-		return "", e
+		return nil, "", e
 	}
 	if m.Status().Mode == "" {
-		return "", fmt.Errorf("select a proxy mode first")
-	}
-	if e = m.Start(); e != nil {
-		return "", e
+		return nil, "", fmt.Errorf("select a proxy mode first")
 	}
 	w, e := panel.NewModes(m, webPort, nil)
 	if e != nil {
-		m.Stop()
-		return "", e
+		return nil, "", e
 	}
 	mu.Lock()
 	proxy, web = m, w
 	mu.Unlock()
-	return w.URL, nil
+	return m, w.URL, nil
+}
+func RestoreTelegram() error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	mu.Lock()
+	p := proxy
+	mu.Unlock()
+	if p == nil {
+		return fmt.Errorf("panel not prepared")
+	}
+	return p.RestoreTelegram()
+}
+func WantTelegram(profile string) bool {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return false
+	}
+	s := m.Status()
+	return s.KeepTelegram && s.TelegramWanted
+}
+func KeepTelegram(profile string) bool {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	return e == nil && m.Status().KeepTelegram
+}
+func SetKeepTelegram(profile string, enabled bool) error {
+	lifecycle.Lock()
+	defer lifecycle.Unlock()
+	m, e := rulesManager(profile)
+	if e != nil {
+		return e
+	}
+	return m.SetKeepTelegram(enabled)
 }
 
 // Pause stops the proxy while retaining the panel for notification controls.
@@ -74,7 +122,7 @@ func Pause() {
 	p := proxy
 	mu.Unlock()
 	if p != nil {
-		p.Stop()
+		_ = p.StopSelected()
 	}
 }
 func Running() bool { mu.Lock(); p := proxy; mu.Unlock(); return p != nil && p.Status().Running }
@@ -135,6 +183,8 @@ func CurrentVersion() string { return version.Current }
 
 // DownloadUpdate stages and verifies the APK; Android must perform user-approved installation.
 func DownloadUpdate(channel, directory string, pathVersion string) (string, error) {
+	progress.Store("")
+	defer progress.Store("")
 	r, e := version.CheckChannel(context.Background(), channel)
 	if e != nil {
 		return "", e
@@ -142,12 +192,14 @@ func DownloadUpdate(channel, directory string, pathVersion string) (string, erro
 	if r.Latest != pathVersion {
 		return "", fmt.Errorf("release changed; check again")
 	}
-	return version.Download(context.Background(), r, directory)
+	return version.Download(context.Background(), r, directory, updateProgress)
 }
 
 // DownloadCandidate is only used on a user-confirmed Android channel selection.
 // The Android app checks certificate, package name and increasing versionCode.
 func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
+	progress.Store("")
+	defer progress.Store("")
 	r, e := version.CheckChannel(context.Background(), channel)
 	if e != nil {
 		return "", e
@@ -155,7 +207,7 @@ func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
 	if r.Latest != pathVersion || r.Latest == r.Current || r.Asset != "tg-tunnel-debug.apk" {
 		return "", fmt.Errorf("release changed or incompatible asset; check again")
 	}
-	return version.DownloadCandidate(context.Background(), r, directory)
+	return version.DownloadCandidate(context.Background(), r, directory, updateProgress)
 }
 
 // Offline rules access; the same profile is shared by the foreground service.
@@ -197,4 +249,15 @@ func rulesManager(profile string) (*modes.Manager, error) {
 		return nil, e
 	}
 	return modes.New(p, profile, "")
+}
+
+var progress atomic.Value
+
+func updateProgress(n, total int64) { progress.Store(version.ProgressText(n, total)) }
+func UpdateProgress() string {
+	v := progress.Load()
+	if v == nil {
+		return ""
+	}
+	return v.(string)
 }

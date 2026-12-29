@@ -45,6 +45,13 @@ func New(hide, exit func()) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
+	restoreErr := m.RestoreTelegram()
+	if os.Getenv("TG_TUNNEL_RECOVERY") == "1" {
+		os.Unsetenv("TG_TUNNEL_RECOVERY")
+		if e := m.RestoreGeneralAfterCrash(); e != nil {
+			restoreErr = e
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{Proxy: p, Modes: m, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
 	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
@@ -52,6 +59,9 @@ func New(hide, exit func()) (*App, error) {
 		cancel()
 		m.Stop()
 		return nil, e
+	}
+	if restoreErr != nil {
+		a.message = "TG: " + restoreErr.Error()
 	}
 	a.Panel = ui
 	return a, nil
@@ -152,7 +162,7 @@ func (a *App) install(channel string) {
 	}
 	var staged string
 	if e == nil {
-		staged, e = selfupdate.Prepare(a.ctx, r)
+		staged, e = selfupdate.Prepare(a.ctx, r, func(n, total int64) { a.mu.Lock(); a.message = version.ProgressText(n, total); a.mu.Unlock() })
 	}
 	a.mu.Lock()
 	if e == nil && (channel != a.cfg.Channel || a.ctx.Err() != nil) {

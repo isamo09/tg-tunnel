@@ -152,12 +152,14 @@ func (w *window) command(id uintptr) {
 		w.show()
 	case idToggle:
 		if w.a.Modes.Status().Running {
-			w.a.Modes.Stop()
+			if e := w.a.Modes.StopSelected(); e != nil {
+				box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
+			}
 		} else if e := w.a.Modes.Start(); e != nil {
 			box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
 		}
 	case idTelegram:
-		if link := w.a.Modes.Status().Link; link != "" {
+		if link := w.a.Modes.Status().Telegram.Link; link != "" {
 			_ = desktop.Open(link)
 		} else {
 			box(w.hwnd, "TG Tunnel", "Сначала запустите прокси", 0x40)
@@ -261,6 +263,9 @@ func main() {
 	if selfupdate.HandleHelper() {
 		return
 	}
+	if supervise() {
+		return
+	}
 	runtime.LockOSThread()
 	if v, e := webviewloader.GetInstalledVersion(); e != nil || v == "" {
 		if box(0, "TG Tunnel", "Для встроенного окна требуется Microsoft Edge WebView2 Runtime. Открыть страницу установки?", 0x24) == 6 {
@@ -337,7 +342,10 @@ func main() {
 	var m msg
 	for {
 		r := call(user, "GetMessageW", ptr(&m), 0, 0, 0)
-		if int32(r) <= 0 {
+		if int32(r) == -1 {
+			os.Exit(1)
+		}
+		if int32(r) == 0 {
 			break
 		}
 		call(user, "TranslateMessage", ptr(&m))

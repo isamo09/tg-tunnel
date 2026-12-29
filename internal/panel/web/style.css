@@ -20,3 +20,5 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .general-rules>label{display:block;margin:10px 0 5px;color:var(--muted);font-size:13px}.general-rules textarea,.general-rules select{width:100%;background:#10141c;border:1px solid var(--line);border-radius:10px;color:#ecf0f8;font:inherit;padding:10px;user-select:text;-webkit-user-select:text}.general-rules textarea{resize:vertical;min-height:90px;max-height:240px}.general-rules .wide-button{flex:unset}.app-route{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}.setup-steps{font-size:13px;color:var(--muted);margin:7px 0}.setup-steps summary{cursor:pointer;color:var(--accent)}.general-mode .linkrow .link-preview{flex:1;min-width:0}.general-mode .linkrow button{flex-shrink:0}
 
 .native-shell #mode-button{pointer-events:none}.native-shell #mode-chevron,.native-shell #mode-list{display:none!important}.native-shell header .brand{visibility:hidden}.native-shell #native-rules{margin-top:12px}
+
+#download-progress{width:100%;height:10px;accent-color:var(--accent);margin-top:12px}#background-tg{color:var(--accent);font-weight:600}

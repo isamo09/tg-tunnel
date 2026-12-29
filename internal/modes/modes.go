@@ -1,4 +1,4 @@
-// Package modes owns the mutually exclusive proxy lifecycles and profile.
+// Package modes owns the independent proxy lifecycles and profile.
 package modes
 
 import (
@@ -12,6 +12,9 @@ import (
 )
 
 type Config struct {
+	KeepTelegram   *bool         `json:"keepTelegram,omitempty"`
+	GeneralWanted  bool          `json:"generalWanted,omitempty"`
+	TelegramWanted *bool         `json:"telegramWanted,omitempty"`
 	PresetRevision int           `json:"presetRevision"`
 	Mode           string        `json:"mode"`
 	General        general.Rules `json:"general"`
@@ -20,8 +23,11 @@ type Config struct {
 }
 type Status struct {
 	core.Stats
-	Mode    string        `json:"mode"`
-	General general.Stats `json:"general"`
+	Mode           string        `json:"mode"`
+	Telegram       core.Stats    `json:"telegram"`
+	KeepTelegram   bool          `json:"keepTelegram"`
+	TelegramWanted bool          `json:"telegramWanted"`
+	General        general.Stats `json:"general"`
 }
 type Manager struct {
 	mu      sync.Mutex
@@ -57,6 +63,17 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 			}
 		}
 		c.PresetRevision = 1
+		migrate = true
+	}
+	if c.KeepTelegram == nil {
+		v := true
+		c.KeepTelegram = &v
+		migrate = true
+	}
+	if c.TelegramWanted == nil {
+		// Old profiles do not record manual stops; only previously selected TG is restored.
+		v := c.Mode == "telegram"
+		c.TelegramWanted = &v
 		migrate = true
 	}
 	if initial != "" {
@@ -118,7 +135,7 @@ func Profile(name string) string {
 	return filepath.Join(d, "tg-tunnel", name+"-modes.json")
 }
 func (m *Manager) statusLocked() Status {
-	s := Status{Stats: m.TG.Status(), Mode: m.cfg.Mode, General: m.General.Status()}
+	s := Status{Stats: m.TG.Status(), Telegram: m.TG.Status(), Mode: m.cfg.Mode, General: m.General.Status(), KeepTelegram: *m.cfg.KeepTelegram, TelegramWanted: *m.cfg.TelegramWanted}
 	if s.Mode == "general" {
 		g := s.General
 		s.Stats = core.Stats{Running: g.Running, Port: g.Port, Active: g.Active, Total: g.Total, Up: g.Up, Down: g.Down, Errors: g.Errors}
@@ -132,9 +149,30 @@ func (m *Manager) Start() error   { m.mu.Lock(); defer m.mu.Unlock(); return m.s
 func (m *Manager) startLocked() error {
 	switch m.cfg.Mode {
 	case "telegram":
-		return m.TG.Start()
+		if e := m.TG.Start(); e != nil {
+			return e
+		}
+		c := m.cfg
+		v := true
+		c.TelegramWanted = &v
+		if e := m.save(c); e != nil {
+			m.TG.Stop()
+			return e
+		}
+		m.cfg = c
+		return nil
 	case "general":
-		return m.General.Start()
+		if e := m.General.Start(); e != nil {
+			return e
+		}
+		c := m.cfg
+		c.GeneralWanted = true
+		if e := m.save(c); e != nil {
+			m.General.Stop()
+			return e
+		}
+		m.cfg = c
+		return nil
 	default:
 		return fmt.Errorf("select a proxy mode first")
 	}
@@ -151,12 +189,75 @@ func (m *Manager) Select(mode string) error {
 	}
 	next := m.cfg
 	next.Mode = mode
+	next.GeneralWanted = false
 	if e := m.save(next); e != nil {
 		return e
 	}
-	m.TG.Stop()
+	if !*next.KeepTelegram {
+		m.TG.Stop()
+	}
 	m.General.Stop()
 	m.cfg = next
+	return nil
+}
+
+// StopSelected is a manual stop. Shutdown must use Stop, which preserves intent.
+func (m *Manager) StopSelected() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode == "general" {
+		c := m.cfg
+		c.GeneralWanted = false
+		if e := m.save(c); e != nil {
+			return e
+		}
+		m.cfg = c
+		m.General.Stop()
+		return nil
+	}
+	if m.cfg.Mode != "telegram" {
+		return nil
+	}
+	c := m.cfg
+	v := false
+	c.TelegramWanted = &v
+	if e := m.save(c); e != nil {
+		return e
+	}
+	m.cfg = c
+	m.TG.Stop()
+	return nil
+}
+func (m *Manager) RestoreTelegram() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if *m.cfg.KeepTelegram && *m.cfg.TelegramWanted {
+		return m.TG.Start()
+	}
+	return nil
+}
+
+// RestoreGeneralAfterCrash is only called by the Windows watchdog recovery path.
+func (m *Manager) RestoreGeneralAfterCrash() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode == "general" && m.cfg.GeneralWanted {
+		return m.General.Start()
+	}
+	return nil
+}
+func (m *Manager) SetKeepTelegram(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.cfg
+	c.KeepTelegram = &enabled
+	if e := m.save(c); e != nil {
+		return e
+	}
+	m.cfg = c
+	if !enabled && c.Mode != "telegram" {
+		m.TG.Stop()
+	}
 	return nil
 }
 func (m *Manager) SetRules(r general.Rules) error {

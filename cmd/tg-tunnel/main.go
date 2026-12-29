@@ -16,18 +16,24 @@ import (
 	"time"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/general"
 	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/selfupdate"
+	"github.com/isamo09/tg-tunnel/internal/serverconfig"
 	"github.com/isamo09/tg-tunnel/internal/settings"
 	"github.com/isamo09/tg-tunnel/internal/version"
 )
+
+var serverRules = general.Defaults()
 
 func main() {
 	if selfupdate.HandleHelper() {
 		return
 	}
-	mode := flag.String("mode", "telegram", "telegram or general; explicit choice for CLI/server")
+	configPath := flag.String("config", serverconfig.Path(), "server JSON config (created on first run)")
+	mode := flag.String("mode", "telegram", "telegram, general, both or vpn (Linux TUN)")
+	tunInterface := flag.String("tun-interface", "", "existing Linux TUN interface; mode vpn only")
 	port := flag.Int("port", 1443, "preferred local MTProto port; automatic fallback")
 	web := flag.Int("web-port", 0, "preferred local web panel port; 0 = automatic")
 	secret := flag.String("secret", "", "32 hex characters (or random per process)")
@@ -42,6 +48,51 @@ func main() {
 	noPanel := flag.Bool("no-panel", false, "headless server; do not start HTTP panel")
 	statsEvery := flag.Duration("stats-interval", time.Minute, "periodic JSON server metrics; 0 disables")
 	flag.Parse()
+	if !*showVersion {
+		c, e := serverconfig.Load(*configPath, serverconfig.Default(version.DefaultChannel()))
+		if e != nil {
+			log.Fatal(e)
+		}
+		used := map[string]bool{}
+		flag.Visit(func(f *flag.Flag) { used[f.Name] = true })
+		if !used["mode"] {
+			*mode = c.Mode
+		}
+		if !used["port"] {
+			*port = c.Port
+		}
+		if !used["web-port"] {
+			*web = c.WebPort
+		}
+		if !used["secret"] {
+			*secret = c.Secret
+		}
+		if !used["dc-ip"] {
+			*pins = c.DCIP
+		}
+		if !used["tcp-fallback"] {
+			*fallback = c.TCPFallback
+		}
+		if !used["no-panel"] {
+			*noPanel = c.NoPanel
+		}
+		if !used["auto-update"] {
+			*auto = c.AutoUpdate
+		}
+		if !used["update-channel"] {
+			*channel = c.UpdateChannel
+		}
+		if !used["stats-interval"] {
+			*statsEvery, _ = time.ParseDuration(c.StatsInterval)
+		}
+		if !used["tun-interface"] {
+			*tunInterface = c.TunInterface
+		}
+		serverRules = c.General
+		if !*checkUpdate && !*update {
+			fmt.Println("Server config:", *configPath)
+		}
+	}
 	if _, e := version.NormalizeChannel(*channel); e != nil {
 		log.Fatal(e)
 	}
@@ -62,7 +113,7 @@ func main() {
 			if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 				log.Fatal("self-update supported on Linux and Windows only")
 			}
-			staged, e := selfupdate.Prepare(context.Background(), result)
+			staged, e := selfupdate.Prepare(context.Background(), result, func(n, total int64) { log.Print(version.ProgressText(n, total)) })
 			if e != nil {
 				log.Fatal(e)
 			}
@@ -96,14 +147,46 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	m, e := modes.New(p, modes.Profile("server"), *mode)
+	selected := *mode
+	if selected == "both" || selected == "vpn" {
+		selected = "general"
+	}
+	m, e := modes.New(p, *configPath+".profile.json", selected)
 	if e != nil {
 		log.Fatal(e)
+	}
+	if e = m.SetRules(serverRules); e != nil {
+		log.Fatal(e)
+	}
+	if *mode == "both" {
+		if e = m.Select("telegram"); e == nil {
+			e = m.Start()
+		}
+		if e == nil {
+			e = m.SetKeepTelegram(true)
+		}
+		if e == nil {
+			e = m.Select("general")
+		}
+		if e != nil {
+			log.Fatal(e)
+		}
 	}
 	if e = m.Start(); e != nil {
 		log.Fatal(e)
 	}
 	defer m.Stop()
+	if *mode == "vpn" {
+		// No panel lifecycle toggle while a manually routed TUN is attached.
+		*noPanel = true
+		closeTun, e := startServerTUN(*tunInterface, m.General)
+		if e != nil {
+			m.Stop()
+			log.Fatal(e)
+		}
+		defer closeTun()
+	}
+
 	var ui *panel.Panel
 	if !*noPanel {
 		ui, e = panel.NewModes(m, *web, nil)
@@ -170,7 +253,7 @@ func main() {
 				r, e := version.CheckChannel(ctx, *channel)
 				if e == nil && r.Available {
 					var path string
-					path, e = selfupdate.Prepare(ctx, r)
+					path, e = selfupdate.Prepare(ctx, r, func(n, total int64) { log.Print(version.ProgressText(n, total)) })
 					if e == nil {
 						select {
 						case ch <- path:
@@ -199,6 +282,7 @@ func main() {
 		case <-stats:
 			s := m.Status()
 			s.Link = ""
+			s.Telegram.Link = ""
 			json.NewEncoder(os.Stdout).Encode(s)
 		case staged := <-updates:
 			log.Println("Applying verified update; restarting")
