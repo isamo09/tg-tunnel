@@ -13,7 +13,7 @@ env:
   SOURCE_RUN: '52544887390'
 jobs:
   macos:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -84,11 +84,10 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: macos
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      actions: write
+      actions: read
     steps:
       - name: Verify the original run
         env:
@@ -96,6 +95,54 @@ jobs:
         run: |
           set -euo pipefail
           test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$SOURCE_SHA"
+          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" = completed
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52544887390
+          repository: isamo09/tg-tunnel
+          pattern: tg-tunnel-*
+          merge-multiple: true
+          path: release
+      - name: Publish completed platforms
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for asset in tg-tunnel-android.apk tg-tunnel-android-verification.txt tg-tunnel-ios-library.zip; do test -s "release/$asset"; done
+          grep -q 'Signing: persistent owner key, certificate pinned and verified' release/tg-tunnel-android-verification.txt
+          for arch in amd64 arm64; do
+            compgen -G "release/tg-tunnel*windows*$arch*" >/dev/null
+            compgen -G "release/tg-tunnel*linux*$arch*" >/dev/null
+            compgen -G "release/tg-tunnel*darwin*$arch*" >/dev/null
+          done
+          rm -f release/app-debug.apk
+          (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt && sha256sum tg-tunnel-ios-library.zip > SHA256SUMS-ios.txt)
+          printf 'Build 19 from %s. Windows, Linux, Android, macOS command-line and iOS library artifacts from the original CI run. Native macOS GUI is pending because hosted runner allocation timed out. Physical device execution and real Telegram connectivity are not verified.\n\nAndroid verification:\n\n' "$SOURCE_SHA" > notes.md
+          cat release/tg-tunnel-android-verification.txt >> notes.md
+          if gh release view "$TG_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TG_VERSION" --jq .sha)" = "$SOURCE_SHA"
+            gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+          else
+            gh release create "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --notes-file notes.md --latest
+          fi
+
+  publish-macos:
+    needs: [publish, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Verify the original run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json headSha --jq .headSha)" = "$SOURCE_SHA"
+          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" = completed
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
@@ -108,39 +155,28 @@ jobs:
         with:
           name: tg-tunnel-desktop-macos
           path: release
-      - name: Verify and publish the complete original release
+      - name: Add verified native macOS applications
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          for asset in tg-tunnel-android.apk tg-tunnel-android-verification.txt tg-tunnel-desktop-darwin-universal.zip tg-tunnel-desktop-darwin-amd64.zip tg-tunnel-desktop-darwin-arm64.zip tg-tunnel-ios-library.zip; do
-            test -s "release/$asset"
-          done
+          for asset in tg-tunnel-android.apk tg-tunnel-android-verification.txt tg-tunnel-ios-library.zip; do test -s "release/$asset"; done
           grep -q 'Signing: persistent owner key, certificate pinned and verified' release/tg-tunnel-android-verification.txt
           for arch in amd64 arm64; do
             compgen -G "release/tg-tunnel*windows*$arch*" >/dev/null
             compgen -G "release/tg-tunnel*linux*$arch*" >/dev/null
+            compgen -G "release/tg-tunnel*darwin*$arch*" >/dev/null
           done
-          # Never race another job publishing this same tag. Only cancel once the
-          # alternative Mac packages and all original artifacts are available.
-          state=$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)
-          if [[ "$state" != completed ]]; then
-            gh run cancel "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" || true
-            for i in {1..30}; do
-              [[ "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" == completed ]] && break
-              sleep 5
-            done
-          fi
-          test "$(gh run view "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --json status --jq .status)" = completed
           rm -f release/app-debug.apk
+          for asset in tg-tunnel-desktop-darwin-universal.zip tg-tunnel-desktop-darwin-amd64.zip tg-tunnel-desktop-darwin-arm64.zip; do test -s "release/$asset"; done
           (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt && sha256sum tg-tunnel-desktop-darwin-* > SHA256SUMS-macos.txt && sha256sum tg-tunnel-ios-library.zip > SHA256SUMS-ios.txt)
-          printf 'Build 19 from %s. macOS WebKit apps built on alternate macos-26 runner. Windows, Linux, Android and iOS artifacts reused from the original CI run. Physical device execution and real Telegram connectivity are not verified.\n\nAndroid verification:\n\n' "$SOURCE_SHA" > notes.md
+          printf 'Build 19 from %s. Windows, Linux, Android, iOS library and macOS native WebKit apps. Native apps built on alternate macos-15-intel runner. Physical device execution and real Telegram connectivity are not verified.\n\nAndroid verification:\n\n' "$SOURCE_SHA" > notes.md
           cat release/tg-tunnel-android-verification.txt >> notes.md
           if gh release view "$TG_VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$TG_VERSION" --jq .sha)" = "$SOURCE_SHA"
             gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.md --latest
+            gh release edit "$TG_VERSION" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
           else
             gh release create "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --target "$SOURCE_SHA" --notes-file notes.md --latest
           fi
