@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/general"
 	"github.com/isamo09/tg-tunnel/internal/loopback"
+	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/version"
 )
 
@@ -36,18 +38,27 @@ type DesktopState struct {
 	Message   string `json:"message"`
 }
 type DesktopControls struct {
-	State       func() DesktopState
-	Debug       func(bool) error
-	Resize      func(int, int) error
-	Preferences func(string, bool) error
-	Install     func(string) error
-	Open        func(string) error
-	Hide        func()
-	Exit        func()
+	State           func() DesktopState
+	Debug           func(bool) error
+	Resize          func(int, int) error
+	Preferences     func(string, bool) error
+	Install         func(string) error
+	Open            func(string) error
+	NetworkSettings func() error
+	Hide            func()
+	Exit            func()
 }
 
 func New(p *core.Proxy, port int) (*Panel, error) { return NewDesktop(p, port, nil) }
 func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, error) {
+	m, e := modes.New(p, "", "telegram")
+	if e != nil {
+		return nil, e
+	}
+	return NewModes(m, port, desktop)
+}
+func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, error) {
+	p := m.TG
 	if port < 0 || port > 65535 {
 		return nil, fmt.Errorf("invalid panel port")
 	}
@@ -138,6 +149,12 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 				} else {
 					e = fmt.Errorf("proxy is stopped")
 				}
+			case "network-settings":
+				if desktop.NetworkSettings == nil {
+					e = fmt.Errorf("open network settings manually")
+				} else {
+					e = desktop.NetworkSettings()
+				}
 			case "release":
 				var result version.Result
 				result, e = version.CheckChannel(r.Context(), channel)
@@ -193,7 +210,46 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 			json.NewEncoder(w).Encode(result)
 			return
 		}
+		if path == "api/mode" || path == "api/general" {
+			w.Header().Set("Content-Type", "application/json")
+			if r.Method == "GET" && path == "api/general" {
+				json.NewEncoder(w).Encode(struct {
+					Presets []general.Group `json:"presets"`
+					Status  modes.Status    `json:"status"`
+				}{general.Presets, m.Status()})
+				return
+			}
+			if r.Method != "POST" {
+				w.WriteHeader(405)
+				return
+			}
+			if r.Header.Get("X-Tunnel-Control") != "1" {
+				w.WriteHeader(403)
+				return
+			}
+			var e error
+			if path == "api/mode" {
+				e = m.Select(r.URL.Query().Get("mode"))
+			} else {
+				var rules general.Rules
+				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32768))
+				dec.DisallowUnknownFields()
+				if e = dec.Decode(&rules); e == nil {
+					e = m.SetRules(rules)
+				}
+			}
+			if e != nil {
+				http.Error(w, e.Error(), 400)
+				return
+			}
+			json.NewEncoder(w).Encode(m.Status())
+			return
+		}
 		if path == "api/strategy" {
+			if m.Status().Mode != "telegram" {
+				http.Error(w, "Telegram mode required", 409)
+				return
+			}
 			if r.Method != "POST" {
 				w.WriteHeader(405)
 				return
@@ -206,7 +262,7 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 			case "reset":
 				p.ResetStrategies()
 			case "select":
-				if e := p.SetRouteMode(r.URL.Query().Get("mode")); e != nil {
+				if e := m.SetTGRoute(r.URL.Query().Get("mode")); e != nil {
 					http.Error(w, e.Error(), 400)
 					return
 				}
@@ -218,13 +274,16 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 					http.Error(w, "invalid flag", 400)
 					return
 				}
-				p.SetTCPFallback(enabled)
+				if e = m.SetTGFallback(enabled); e != nil {
+					http.Error(w, e.Error(), 400)
+					return
+				}
 			default:
 				http.Error(w, "invalid action", 400)
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(p.Status())
+			json.NewEncoder(w).Encode(m.Status())
 			return
 		}
 		if path == "api/status" || path == "api/start" || path == "api/stop" {
@@ -243,16 +302,16 @@ func NewDesktop(p *core.Proxy, port int, desktop *DesktopControls) (*Panel, erro
 					return
 				}
 				if path == "api/start" {
-					if e := p.Start(); e != nil {
+					if e := m.Start(); e != nil {
 						http.Error(w, e.Error(), 409)
 						return
 					}
 				} else {
-					p.Stop()
+					m.Stop()
 				}
 			}
 			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(p.Status())
+			json.NewEncoder(w).Encode(m.Status())
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {

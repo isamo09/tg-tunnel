@@ -125,7 +125,7 @@ func (w *window) menu() {
 	s := w.a.State()
 	menuItem(m, idShow, "Открыть TG Tunnel", false)
 	t := "Запустить прокси"
-	if w.a.Proxy.Status().Running {
+	if w.a.Modes.Status().Running {
 		t = "Остановить прокси"
 	}
 	menuItem(m, idToggle, t, false)
@@ -151,13 +151,13 @@ func (w *window) command(id uintptr) {
 	case idShow:
 		w.show()
 	case idToggle:
-		if w.a.Proxy.Status().Running {
-			w.a.Proxy.Stop()
-		} else if e := w.a.Proxy.Start(); e != nil {
+		if w.a.Modes.Status().Running {
+			w.a.Modes.Stop()
+		} else if e := w.a.Modes.Start(); e != nil {
 			box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
 		}
 	case idTelegram:
-		if link := w.a.Proxy.Status().Link; link != "" {
+		if link := w.a.Modes.Status().Link; link != "" {
 			_ = desktop.Open(link)
 		} else {
 			box(w.hwnd, "TG Tunnel", "Сначала запустите прокси", 0x40)

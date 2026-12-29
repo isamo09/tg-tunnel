@@ -1,0 +1,517 @@
+// Package general implements an explicit loopback HTTP/CONNECT forward proxy.
+// It never terminates TLS and does not claim to be a VPN.
+package general
+
+import (
+	"bufio"
+	"context"
+	"encoding/binary"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/isamo09/tg-tunnel/internal/loopback"
+)
+
+type Group struct {
+	Name    string   `json:"name"`
+	Domains []string `json:"domains"`
+}
+
+var Presets = []Group{
+	{"Telegram", []string{"telegram.org", "t.me", "telegram.me", "telegram.dog", "telegra.ph", "telesco.pe", "telegram-cdn.org"}},
+	{"Discord", []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com", "discordstatus.com"}},
+	{"YouTube", []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com"}},
+	{"WhatsApp", []string{"whatsapp.com", "whatsapp.net", "wa.me"}},
+	{"Instagram / Facebook", []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fb.com", "messenger.com"}},
+	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}},
+	{"Signal", []string{"signal.org", "whispersystems.org", "signal.art"}},
+}
+
+type Rules struct {
+	Groups    []string `json:"groups"`
+	Custom    []string `json:"custom"`
+	Technique string   `json:"technique"`
+}
+
+func Defaults() Rules {
+	r := Rules{Technique: "records", Custom: []string{}}
+	for _, g := range Presets {
+		r.Groups = append(r.Groups, g.Name)
+	}
+	return r
+}
+func Normalize(r Rules) (Rules, error) {
+	if r.Technique != "records" && r.Technique != "split" && r.Technique != "direct" {
+		return r, fmt.Errorf("unknown technique")
+	}
+	if len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
+		return r, fmt.Errorf("too many rules")
+	}
+	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}}
+	for _, name := range r.Groups {
+		found := false
+		for _, g := range Presets {
+			if g.Name == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return r, fmt.Errorf("unknown group: %s", name)
+		}
+		if !contains(out.Groups, name) {
+			out.Groups = append(out.Groups, name)
+		}
+	}
+	for _, raw := range r.Custom {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "" {
+			continue
+		}
+		if _, e := netip.ParseAddr(s); e != nil {
+			if _, e = netip.ParsePrefix(s); e != nil {
+				h := strings.TrimPrefix(s, "*.")
+				h = strings.TrimSuffix(h, ".")
+				if !validDomain(h) {
+					return r, fmt.Errorf("invalid domain, IP or CIDR: %s", raw)
+				}
+				if strings.HasPrefix(s, "*.") {
+					s = "*." + h
+				} else {
+					s = h
+				}
+			}
+		}
+		if !contains(out.Custom, s) {
+			out.Custom = append(out.Custom, s)
+		}
+	}
+	return out, nil
+}
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+func validDomain(s string) bool {
+	if len(s) > 253 || !strings.Contains(s, ".") {
+		return false
+	}
+	for _, part := range strings.Split(s, ".") {
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for _, c := range part {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+func match(host, rule string) bool {
+	if ip, e := netip.ParseAddr(host); e == nil {
+		if p, e := netip.ParsePrefix(rule); e == nil {
+			return p.Contains(ip)
+		}
+		if addr, e := netip.ParseAddr(rule); e == nil {
+			return ip.Unmap() == addr.Unmap()
+		}
+		return false
+	}
+	if strings.HasPrefix(rule, "*.") {
+		return strings.HasSuffix(host, rule[1:])
+	}
+	return host == rule || strings.HasSuffix(host, "."+rule)
+}
+func (r Rules) Matches(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	for _, g := range Presets {
+		if contains(r.Groups, g.Name) {
+			for _, d := range g.Domains {
+				if match(host, d) {
+					return true
+				}
+			}
+		}
+	}
+	for _, d := range r.Custom {
+		if match(host, d) {
+			return true
+		}
+	}
+	return false
+}
+
+type Stats struct {
+	Running  bool  `json:"running"`
+	Port     int   `json:"port"`
+	AppPort  int   `json:"appPort"`
+	Active   int64 `json:"active"`
+	Total    int64 `json:"total"`
+	Direct   int64 `json:"direct"`
+	Selected int64 `json:"selected"`
+	Modified int64 `json:"modified"`
+	Up       int64 `json:"up"`
+	Down     int64 `json:"down"`
+	Errors   int64 `json:"errors"`
+	Rules    Rules `json:"rules"`
+}
+type dialFunc func(context.Context, string, string) (net.Conn, error)
+type Proxy struct {
+	mu                                                          sync.Mutex
+	rules                                                       Rules
+	port, appPort                                               int
+	run                                                         *running
+	dial                                                        dialFunc
+	active, total, direct, selected, modified, up, down, errors atomic.Int64
+	sem                                                         chan struct{}
+}
+type running struct {
+	servers []*http.Server
+	ctx     context.Context
+	cancel  context.CancelFunc
+	conns   map[net.Conn]struct{}
+	mu      sync.Mutex
+	stopped bool
+}
+
+func New(port int, r Rules) (*Proxy, error) {
+	r, e := Normalize(r)
+	if e != nil {
+		return nil, e
+	}
+	p := &Proxy{rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128)}
+	p.dial = safeDial
+	return p, nil
+}
+func (p *Proxy) SetRules(r Rules) error {
+	r, e := Normalize(r)
+	if e != nil {
+		return e
+	}
+	p.mu.Lock()
+	p.rules = r
+	p.mu.Unlock()
+	return nil
+}
+func (p *Proxy) Status() Stats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return Stats{Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), Up: p.up.Load(), Down: p.down.Load(), Errors: p.errors.Load(), Rules: p.rules}
+}
+func (p *Proxy) Start() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.run != nil {
+		return nil
+	}
+	l, e := loopback.Listen(p.port)
+	if e != nil {
+		return e
+	}
+	a, e := loopback.Listen(p.appPort)
+	if e != nil {
+		l.Close()
+		return e
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	r := &running{ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{}}
+	for i, ln := range []net.Listener{l, a} {
+		force := i == 1
+		s := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { p.serve(r, w, q, force) }), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768, BaseContext: func(net.Listener) context.Context { return ctx }}
+		r.servers = append(r.servers, s)
+		go s.Serve(ln)
+	}
+	p.port = l.Addr().(*net.TCPAddr).Port
+	p.appPort = a.Addr().(*net.TCPAddr).Port
+	p.run = r
+	return nil
+}
+func (p *Proxy) Stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.run
+	if r == nil {
+		return
+	}
+	p.run = nil
+	r.cancel()
+	r.mu.Lock()
+	r.stopped = true
+	for c := range r.conns {
+		c.Close()
+	}
+	r.mu.Unlock()
+	for _, s := range r.servers {
+		s.Close()
+	}
+}
+func (r *running) add(cs ...net.Conn) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
+	for _, c := range cs {
+		r.conns[c] = struct{}{}
+	}
+	return true
+}
+func (r *running) remove(cs ...net.Conn) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range cs {
+		delete(r.conns, c)
+	}
+}
+func safeDial(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, e := net.SplitHostPort(addr)
+	if e != nil {
+		return nil, e
+	}
+	n, e := strconv.Atoi(port)
+	if e != nil || n < 1 || n > 65535 {
+		return nil, fmt.Errorf("invalid target port")
+	}
+	// Never reach local control servers or link-local metadata through an HTTP proxy.
+	ips, e := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if e != nil {
+		return nil, e
+	}
+	var last error
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsPrivate() {
+			continue
+		}
+		c, e := (&net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+		if e == nil {
+			return c, nil
+		}
+		last = e
+	}
+	if last != nil {
+		return nil, last
+	}
+	return nil, fmt.Errorf("local/private or unavailable destination")
+}
+func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force bool) {
+	select {
+	case p.sem <- struct{}{}:
+		defer func() { <-p.sem }()
+	default:
+		http.Error(w, "too many connections", 503)
+		return
+	}
+	var addr string
+	if q.Method == http.MethodConnect {
+		addr = q.Host
+		if _, _, e := net.SplitHostPort(addr); e != nil {
+			http.Error(w, "CONNECT requires host:port", 400)
+			return
+		}
+	} else {
+		if q.URL.Scheme != "http" || q.URL.Host == "" || q.URL.User != nil {
+			http.Error(w, "explicit HTTP proxy; use absolute http URL or CONNECT", 400)
+			return
+		}
+		addr = q.URL.Host
+		if q.URL.Port() == "" {
+			addr = net.JoinHostPort(q.URL.Hostname(), "80")
+		}
+	}
+	host, _, e := net.SplitHostPort(addr)
+	if e != nil {
+		http.Error(w, "invalid destination", 400)
+		return
+	}
+	p.mu.Lock()
+	rules := p.rules
+	p.mu.Unlock()
+	selected := force || rules.Matches(host)
+	p.active.Add(1)
+	defer p.active.Add(-1)
+	p.total.Add(1)
+	if selected {
+		p.selected.Add(1)
+	} else {
+		p.direct.Add(1)
+	}
+	if q.Method != http.MethodConnect {
+		// Plain HTTP is forwarded normally; no TLS exists to fragment.
+		tr := &http.Transport{DialContext: p.dial, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
+		defer tr.CloseIdleConnections()
+		req := q.Clone(q.Context())
+		req.RequestURI = ""
+		stripHop(req.Header)
+		req.Host = req.URL.Host
+		if req.Body != nil {
+			req.Body = &countBody{req.Body, &p.up}
+		}
+		resp, e := tr.RoundTrip(req)
+		if e != nil {
+			p.errors.Add(1)
+			http.Error(w, "upstream unavailable", 502)
+			return
+		}
+		defer resp.Body.Close()
+		stripHop(resp.Header)
+		for k, v := range resp.Header {
+			w.Header()[k] = v
+		}
+		w.WriteHeader(resp.StatusCode)
+		n, _ := io.Copy(w, resp.Body)
+		p.down.Add(n)
+		return
+	}
+	upstream, e := p.dial(r.ctx, "tcp", addr)
+	if e != nil {
+		p.errors.Add(1)
+		http.Error(w, "upstream unavailable", 502)
+		return
+	}
+	defer upstream.Close()
+	h, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijacking unavailable", 500)
+		return
+	}
+	client, b, e := h.Hijack()
+	if e != nil {
+		return
+	}
+	defer client.Close()
+	if !r.add(client, upstream) {
+		return
+	}
+	defer r.remove(client, upstream)
+	if _, e = b.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); e != nil {
+		return
+	}
+	if e = b.Flush(); e != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		n, _ := io.Copy(client, upstream)
+		p.down.Add(n)
+		if c, ok := client.(*net.TCPConn); ok {
+			c.CloseWrite()
+		}
+	}()
+	go func() {
+		defer func() { done <- struct{}{} }()
+		var n int64
+		if selected && rules.Technique != "direct" {
+			client.SetReadDeadline(time.Now().Add(12 * time.Second))
+			nn, changed, err := firstTLS(b.Reader, upstream, rules.Technique)
+			client.SetReadDeadline(time.Time{})
+			n += int64(nn)
+			if changed {
+				p.modified.Add(1)
+			}
+			if err != nil {
+				p.up.Add(n)
+				upstream.Close()
+				client.Close()
+				return
+			}
+		}
+		nn, _ := io.Copy(upstream, b.Reader)
+		n += nn
+		p.up.Add(n)
+		if c, ok := upstream.(*net.TCPConn); ok {
+			c.CloseWrite()
+		}
+	}()
+	<-done
+	// Permit the remaining half to flush a response, but bound teardown.
+	client.SetDeadline(time.Now().Add(15 * time.Second))
+	upstream.SetDeadline(time.Now().Add(15 * time.Second))
+	<-done
+	client.Close()
+	upstream.Close()
+}
+
+type countBody struct {
+	io.ReadCloser
+	n *atomic.Int64
+}
+
+func (c *countBody) Read(b []byte) (int, error) {
+	n, e := c.ReadCloser.Read(b)
+	c.n.Add(int64(n))
+	return n, e
+}
+func stripHop(h http.Header) {
+	for _, s := range strings.Split(h.Get("Connection"), ",") {
+		h.Del(strings.TrimSpace(s))
+	}
+	for _, s := range []string{"Connection", "Proxy-Connection", "Proxy-Authorization", "Proxy-Authenticate", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade"} {
+		h.Del(s)
+	}
+}
+func all(w io.Writer, b []byte) error {
+	for len(b) > 0 {
+		n, e := w.Write(b)
+		if e != nil {
+			return e
+		}
+		if n <= 0 {
+			return io.ErrShortWrite
+		}
+		b = b[n:]
+	}
+	return nil
+}
+
+// firstTLS forwards identical handshake bytes, optionally in two valid TLS records.
+// Non-TLS traffic and unusual record types pass unchanged. No MITM or forged packets.
+func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
+	h, e := r.Peek(5)
+	if e != nil {
+		// Preserve any buffered non-TLS data, including server-first protocols.
+		return 0, false, nil
+	}
+	size := int(binary.BigEndian.Uint16(h[3:5]))
+	if h[0] != 22 || h[1] != 3 || size < 8 || size > 16384 {
+		return 0, false, nil
+	}
+	b := make([]byte, size+5)
+	if _, e = io.ReadFull(r, b); e != nil {
+		return 0, false, e
+	}
+	if b[5] != 1 {
+		return len(b), false, all(w, b)
+	}
+	cut := size / 2
+	if tech == "split" {
+		if e = all(w, b[:5+cut]); e == nil {
+			e = all(w, b[5+cut:])
+		}
+		return len(b), e == nil, e
+	}
+	first := append([]byte(nil), b[:5]...)
+	binary.BigEndian.PutUint16(first[3:], uint16(cut))
+	first = append(first, b[5:5+cut]...)
+	second := append([]byte(nil), b[:5]...)
+	binary.BigEndian.PutUint16(second[3:], uint16(size-cut))
+	second = append(second, b[5+cut:]...)
+	if e = all(w, first); e == nil {
+		e = all(w, second)
+	}
+	return len(b), e == nil, e
+}

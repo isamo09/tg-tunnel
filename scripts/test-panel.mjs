@@ -41,7 +41,21 @@ try{
  assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.routeMode)"),'IPv4');
  await evalJS("document.getElementById('modal-close').click();document.getElementById('menu-button').click();document.getElementById('open-updates').click()");
  assert.equal(await evalJS("document.getElementById('updates-pane').hidden"),false);
+ await evalJS("document.getElementById('modal-close').click();document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=general]').click()");
+ let generalReady=false;for(let i=0;i<60&&!generalReady;i++){generalReady=await evalJS("document.body.classList.contains('general-mode') && !!document.querySelector('[data-group]')");if(!generalReady)await sleep(100)}
+ assert.ok(generalReady,'general mode failed');
+ assert.equal(await evalJS("document.getElementById('tg-connect').hidden"),true);
+ assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.mode)"),'general');
+ await evalJS("document.getElementById('custom-rules').value='*.example.org';document.getElementById('save-rules').click()");
+ let saved=false;for(let i=0;i<60&&!saved;i++){saved=await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.general.rules.custom.includes('*.example.org'))");if(!saved)await sleep(100)}
+ assert.ok(saved,'custom rule not saved');
+ await evalJS("document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=telegram]').click()");
+ let telegramReady=false;for(let i=0;i<60&&!telegramReady;i++){telegramReady=await evalJS("!document.body.classList.contains('general-mode') && !document.getElementById('tg-connect').hidden");if(!telegramReady)await sleep(100)}
+ assert.ok(telegramReady,'Telegram mode did not restore');
+ await evalJS("document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=general]').click()");
+ let restored=false;for(let i=0;i<60&&!restored;i++){restored=await evalJS("document.body.classList.contains('general-mode') && document.getElementById('custom-rules').value==='*.example.org'");if(!restored)await sleep(100)}
+ assert.ok(restored,'rules not restored');
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:780,deviceScaleFactor:1,mobile:true});
  assert.equal(await evalJS("document.documentElement.scrollWidth <= innerWidth"),true,'mobile horizontal overflow');
- console.log('Panel smoke passed: debug, independent columns, route selection, update modal and mobile width');
+ console.log('Panel smoke passed: debug, independent columns, route selection, update modal, general profile, rule persistence and mobile width');
 }finally{ws?.close();chrome?.kill();proxy.kill();await sleep(200);await fs.rm(dir,{recursive:true,force:true}).catch(()=>{})}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/selfupdate"
 	"github.com/isamo09/tg-tunnel/internal/settings"
@@ -26,6 +27,7 @@ func main() {
 	if selfupdate.HandleHelper() {
 		return
 	}
+	mode := flag.String("mode", "telegram", "telegram or general; explicit choice for CLI/server")
 	port := flag.Int("port", 1443, "preferred local MTProto port; automatic fallback")
 	web := flag.Int("web-port", 0, "preferred local web panel port; 0 = automatic")
 	secret := flag.String("secret", "", "32 hex characters (or random per process)")
@@ -94,28 +96,39 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	if e = p.Start(); e != nil {
+	m, e := modes.New(p, modes.Profile("server"), *mode)
+	if e != nil {
 		log.Fatal(e)
 	}
-	defer p.Stop()
+	if e = m.Start(); e != nil {
+		log.Fatal(e)
+	}
+	defer m.Stop()
 	var ui *panel.Panel
 	if !*noPanel {
-		ui, e = panel.New(p, *web)
+		ui, e = panel.NewModes(m, *web, nil)
 		if e != nil {
-			p.Stop()
+			m.Stop()
 			log.Fatal(e)
 		}
 		defer ui.Close()
 	}
 	fmt.Println("TG Tunnel", version.Current)
-	fmt.Printf("MTProto: 127.0.0.1:%d\n", p.Status().Port)
-	if *port != 0 && *port != p.Status().Port {
+	fmt.Printf("%s: 127.0.0.1:%d\n", m.Status().Mode, m.Status().Port)
+	if m.Status().Mode == "general" {
+		fmt.Printf("Per-app HTTP proxy: 127.0.0.1:%d\n", m.Status().General.AppPort)
+	}
+	if m.Status().Mode == "telegram" && *port != 0 && *port != p.Status().Port {
 		fmt.Printf("Preferred MTProto port %d unavailable; using %d.\n", *port, p.Status().Port)
 	}
 	if ui != nil {
 		fmt.Println("Open local panel:", ui.URL)
 	} else {
-		fmt.Println("HTTP panel disabled; local MTProto link:", p.Status().Link)
+		if m.Status().Mode == "telegram" {
+			fmt.Println("HTTP panel disabled; local MTProto link:", p.Status().Link)
+		} else {
+			fmt.Println("HTTP panel disabled; configure your HTTP/HTTPS proxy explicitly.")
+		}
 	}
 	if ui != nil && *openBrowser {
 		var cmd *exec.Cmd
@@ -184,7 +197,7 @@ func main() {
 		case <-sig:
 			return
 		case <-stats:
-			s := p.Status()
+			s := m.Status()
 			s.Link = ""
 			json.NewEncoder(os.Stdout).Encode(s)
 		case staged := <-updates:

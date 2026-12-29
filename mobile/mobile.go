@@ -8,18 +8,24 @@ import (
 	"sync"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/version"
 )
 
 var mu sync.Mutex
 var lifecycle sync.Mutex
-var proxy *core.Proxy
+var proxy *modes.Manager
 var web *panel.Panel
 
 // Start starts the process-local proxy and panel. Returns the secret panel URL.
 // Call from a worker thread in a foreground service. Secret is 32 hexadecimal characters.
 func Start(port int, webPort int, secret string, tcpFallback bool) (string, error) {
+	return StartMode(port, webPort, secret, tcpFallback, "telegram", "")
+}
+
+// StartMode starts the selected mode and stores its rules in the app-private profile.
+func StartMode(port int, webPort int, secret string, tcpFallback bool, mode, profile string) (string, error) {
 	lifecycle.Lock()
 	defer lifecycle.Unlock()
 	mu.Lock()
@@ -35,16 +41,23 @@ func Start(port int, webPort int, secret string, tcpFallback bool) (string, erro
 	if e != nil {
 		return "", e
 	}
-	if e = p.Start(); e != nil {
+	m, e := modes.New(p, profile, mode)
+	if e != nil {
 		return "", e
 	}
-	w, e := panel.New(p, webPort)
+	if m.Status().Mode == "" {
+		return "", fmt.Errorf("select a proxy mode first")
+	}
+	if e = m.Start(); e != nil {
+		return "", e
+	}
+	w, e := panel.NewModes(m, webPort, nil)
 	if e != nil {
-		p.Stop()
+		m.Stop()
 		return "", e
 	}
 	mu.Lock()
-	proxy, web = p, w
+	proxy, web = m, w
 	mu.Unlock()
 	return w.URL, nil
 }

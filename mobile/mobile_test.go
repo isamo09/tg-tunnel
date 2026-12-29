@@ -1,7 +1,9 @@
 package mobile
 
 import (
+	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"testing"
 )
 
@@ -33,5 +35,34 @@ func TestLifecycle(t *testing.T) {
 	Stop()
 	if PanelAddress() != "" {
 		t.Fatal("not stopped")
+	}
+}
+
+func TestGeneralModeLifecycle(t *testing.T) {
+	defer Stop()
+	path := filepath.Join(t.TempDir(), "profile.json")
+	u, e := StartMode(0, 0, "", false, "general", path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if u == "" || !Running() {
+		t.Fatal("not running")
+	}
+	var s struct {
+		Mode    string
+		General struct {
+			Port    int
+			AppPort int
+		}
+	}
+	if e = json.Unmarshal([]byte(Status()), &s); e != nil || s.Mode != "general" || s.General.Port == 0 || s.General.AppPort == 0 {
+		t.Fatal(s, e)
+	}
+	Pause()
+	if Running() {
+		t.Fatal("general not paused")
+	}
+	if _, e = StartMode(0, 0, "", false, "general", path); e != nil || !Running() {
+		t.Fatal(e)
 	}
 }

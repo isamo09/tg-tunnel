@@ -3,9 +3,11 @@ package panel
 import (
 	"encoding/json"
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/modes"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -119,5 +121,51 @@ func TestTwoPanelsSamePort(t *testing.T) {
 		if r.StatusCode != 200 {
 			t.Fatal(r.StatusCode)
 		}
+	}
+}
+
+func TestGeneralModeAPI(t *testing.T) {
+	p, e := core.New(core.Config{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	m, e := modes.New(p, "", "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer m.Stop()
+	w, e := NewModes(m, 0, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer w.Close()
+	call := func(path, body string, auth bool, want int) {
+		req, e := http.NewRequest("POST", w.URL+path, strings.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if auth {
+			req.Header.Set("X-Tunnel-Control", "1")
+		}
+		resp, e := http.DefaultClient.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s: %d want %d", path, resp.StatusCode, want)
+		}
+	}
+	call("api/mode?mode=general", "", false, 403)
+	call("api/mode?mode=general", "", true, 200)
+	if !m.Status().General.Running {
+		t.Fatal("general not started")
+	}
+	call("api/general", `{"groups":["YouTube"],"custom":["*.example.org"],"technique":"records"}`, true, 200)
+	call("api/general", `{"groups":[],"custom":["http://not-a-rule"],"technique":"records"}`, true, 400)
+	call("api/strategy?action=select&mode=IPv4", "", true, 409)
+	call("api/mode?mode=telegram", "", true, 200)
+	if !p.Status().Running || m.Status().General.Running {
+		t.Fatal("wrong lifecycle")
 	}
 }

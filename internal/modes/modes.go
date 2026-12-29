@@ -1,0 +1,205 @@
+// Package modes owns the mutually exclusive proxy lifecycles and profile.
+package modes
+
+import (
+	"encoding/json"
+	"fmt"
+	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/general"
+	"os"
+	"path/filepath"
+	"sync"
+)
+
+type Config struct {
+	Mode       string        `json:"mode"`
+	General    general.Rules `json:"general"`
+	TGRoute    string        `json:"tgRoute,omitempty"`
+	TGFallback *bool         `json:"tgFallback,omitempty"`
+}
+type Status struct {
+	core.Stats
+	Mode    string        `json:"mode"`
+	General general.Stats `json:"general"`
+}
+type Manager struct {
+	mu      sync.Mutex
+	TG      *core.Proxy
+	General *general.Proxy
+	cfg     Config
+	path    string
+}
+
+func New(p *core.Proxy, path, initial string) (*Manager, error) {
+	c := Config{General: general.Defaults()}
+	if path != "" {
+		if b, e := os.ReadFile(path); e == nil {
+			if e = json.Unmarshal(b, &c); e != nil {
+				return nil, e
+			}
+		} else if !os.IsNotExist(e) {
+			return nil, e
+		}
+	}
+	if initial != "" {
+		c.Mode = initial
+	}
+	if c.Mode != "" && c.Mode != "telegram" && c.Mode != "general" {
+		return nil, fmt.Errorf("invalid mode")
+	}
+	if c.TGFallback != nil {
+		p.SetTCPFallback(*c.TGFallback)
+	}
+	if c.TGRoute != "" {
+		if e := p.SetRouteMode(c.TGRoute); e != nil {
+			return nil, e
+		}
+	}
+	g, e := general.New(8899, c.General)
+	if e != nil {
+		return nil, e
+	}
+	m := &Manager{TG: p, General: g, cfg: c, path: path}
+	return m, nil
+}
+func (m *Manager) save(c Config) error {
+	if m.path == "" {
+		return nil
+	}
+	if e := os.MkdirAll(filepath.Dir(m.path), 0700); e != nil {
+		return e
+	}
+	b, e := json.MarshalIndent(c, "", "  ")
+	if e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(filepath.Dir(m.path), ".profile-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	return os.Rename(f.Name(), m.path)
+}
+func Profile(name string) string {
+	d, e := os.UserConfigDir()
+	if e != nil {
+		return ""
+	}
+	return filepath.Join(d, "tg-tunnel", name+"-modes.json")
+}
+func (m *Manager) statusLocked() Status {
+	s := Status{Stats: m.TG.Status(), Mode: m.cfg.Mode, General: m.General.Status()}
+	if s.Mode == "general" {
+		g := s.General
+		s.Stats = core.Stats{Running: g.Running, Port: g.Port, Active: g.Active, Total: g.Total, Up: g.Up, Down: g.Down, Errors: g.Errors}
+	} else if s.Mode == "" {
+		s.Stats = core.Stats{}
+	}
+	return s
+}
+func (m *Manager) Status() Status { m.mu.Lock(); defer m.mu.Unlock(); return m.statusLocked() }
+func (m *Manager) Start() error   { m.mu.Lock(); defer m.mu.Unlock(); return m.startLocked() }
+func (m *Manager) startLocked() error {
+	switch m.cfg.Mode {
+	case "telegram":
+		return m.TG.Start()
+	case "general":
+		return m.General.Start()
+	default:
+		return fmt.Errorf("select a proxy mode first")
+	}
+}
+func (m *Manager) Stop() { m.mu.Lock(); defer m.mu.Unlock(); m.TG.Stop(); m.General.Stop() }
+func (m *Manager) Select(mode string) error {
+	if mode != "telegram" && mode != "general" {
+		return fmt.Errorf("invalid mode")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	old := m.cfg
+	next := old
+	next.Mode = mode
+	if e := m.save(next); e != nil {
+		return e
+	}
+	wasRunning := m.statusLocked().Running
+	if old.Mode != mode {
+		m.TG.Stop()
+		m.General.Stop()
+	}
+	m.cfg = next
+	if old.Mode == "" || wasRunning {
+		if e := m.startLocked(); e != nil {
+			m.cfg = old
+			_ = m.save(old)
+			if wasRunning {
+				_ = m.startLocked()
+			}
+			return e
+		}
+	}
+	return nil
+}
+func (m *Manager) SetRules(r general.Rules) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, e := general.Normalize(r)
+	if e != nil {
+		return e
+	}
+	c := m.cfg
+	c.General = r
+	if e = m.save(c); e != nil {
+		return e
+	}
+	if e = m.General.SetRules(r); e != nil {
+		return e
+	}
+	m.cfg = c
+	return nil
+}
+
+// Save Telegram preferences independently from general-mode rules.
+func (m *Manager) SetTGRoute(route string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode != "telegram" {
+		return fmt.Errorf("Telegram mode required")
+	}
+	old := m.TG.Status()
+	if e := m.TG.SetRouteMode(route); e != nil {
+		return e
+	}
+	return m.saveTG(old)
+}
+func (m *Manager) SetTGFallback(enabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.cfg.Mode != "telegram" {
+		return fmt.Errorf("Telegram mode required")
+	}
+	old := m.TG.Status()
+	m.TG.SetTCPFallback(enabled)
+	return m.saveTG(old)
+}
+func (m *Manager) saveTG(old core.Stats) error {
+	s := m.TG.Status()
+	c := m.cfg
+	c.TGRoute = s.RouteMode
+	v := s.Fallback
+	c.TGFallback = &v
+	if e := m.save(c); e != nil {
+		m.TG.SetTCPFallback(old.Fallback)
+		_ = m.TG.SetRouteMode(old.RouteMode)
+		return e
+	}
+	m.cfg = c
+	return nil
+}

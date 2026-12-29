@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/isamo09/tg-tunnel/internal/core"
+	"github.com/isamo09/tg-tunnel/internal/modes"
 	"github.com/isamo09/tg-tunnel/internal/panel"
 	"github.com/isamo09/tg-tunnel/internal/selfupdate"
 	"github.com/isamo09/tg-tunnel/internal/settings"
@@ -19,6 +20,7 @@ import (
 
 type App struct {
 	Proxy      *core.Proxy
+	Modes      *modes.Manager
 	Panel      *panel.Panel
 	mu         sync.Mutex
 	cfg        settings.Config
@@ -39,21 +41,27 @@ func New(hide, exit func()) (*App, error) {
 	if e != nil {
 		return nil, e
 	}
-	if e = p.Start(); e != nil {
+	m, e := modes.New(p, modes.Profile("desktop"), "")
+	if e != nil {
 		return nil, e
 	}
+	if m.Status().Mode != "" {
+		if e = m.Start(); e != nil {
+			return nil, e
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &App{Proxy: p, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
-	ui, e := panel.NewDesktop(p, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, Hide: hide, Exit: exit})
+	a := &App{Proxy: p, Modes: m, cfg: c, hide: hide, exit: exit, ctx: ctx, cancel: cancel}
+	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
 	if e != nil {
 		cancel()
-		p.Stop()
+		m.Stop()
 		return nil, e
 	}
 	a.Panel = ui
 	return a, nil
 }
-func (a *App) Close() { a.cancel(); a.Panel.Close(); a.Proxy.Stop() }
+func (a *App) Close() { a.cancel(); a.Panel.Close(); a.Modes.Stop() }
 func (a *App) State() panel.DesktopState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -204,6 +212,30 @@ func Open(url string) error {
 		cmd = exec.Command("open", url)
 	default:
 		cmd = exec.Command("xdg-open", url)
+	}
+	if e := cmd.Start(); e != nil {
+		return e
+	}
+	go cmd.Wait()
+	return nil
+}
+
+// NetworkSettings opens platform network controls without modifying existing proxy settings.
+func NetworkSettings() error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", "ms-settings:network-proxy")
+	case "darwin":
+		cmd = exec.Command("open", "x-apple.systempreferences:com.apple.Network-Settings.extension")
+	default:
+		if path, e := exec.LookPath("gnome-control-center"); e == nil {
+			cmd = exec.Command(path, "network")
+		} else if path, e := exec.LookPath("systemsettings"); e == nil {
+			cmd = exec.Command(path, "kcm_proxy")
+		} else {
+			return fmt.Errorf("open network settings manually")
+		}
 	}
 	if e := cmd.Start(); e != nil {
 		return e

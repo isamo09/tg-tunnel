@@ -48,7 +48,7 @@ public final class TunnelService extends Service {
             if(destroyed)return;
             try{
                 if(STOP.equals(action)){Mobile.pause();}
-                else{Mobile.start(1443,0,secret(),false);}
+                else{Mobile.startMode(1443,0,secret(),false,getSharedPreferences("tunnel",MODE_PRIVATE).getString("mode","telegram"),new java.io.File(getFilesDir(),"proxy-modes.json").getAbsolutePath());}
             }catch(Exception e){startupError=e.getMessage()==null?"Ошибка запуска":e.getMessage();}
             finally {ui.post(()->{if(!destroyed){busy=false;refresh();if(!startupError.isEmpty()&&Mobile.panelAddress().isEmpty())stopSelf(startId);}});}
         });
