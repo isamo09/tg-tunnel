@@ -107,7 +107,7 @@ func (w *window) hide() {
 func (w *window) addTray() {
 	w.tray = notify{Wnd: w.hwnd, ID: 1, Flags: 7, Callback: wmTray, Icon: w.icon}
 	w.tray.Size = uint32(unsafe.Sizeof(w.tray))
-	copy(w.tray.Tip[:], syscall.StringToUTF16("TG Tunnel — "+version.Current))
+	copy(w.tray.Tip[:], syscall.StringToUTF16("lanNet — "+version.Current))
 	w.trayReady = call(shell, "Shell_NotifyIconW", 0, ptr(&w.tray)) != 0
 }
 func menuItem(m, id uintptr, label string, checked bool) {
@@ -123,7 +123,7 @@ func (w *window) menu() {
 	m := call(user, "CreatePopupMenu")
 	defer call(user, "DestroyMenu", m)
 	s := w.a.State()
-	menuItem(m, idShow, "Открыть TG Tunnel", false)
+	menuItem(m, idShow, "Открыть lanNet", false)
 	t := "Запустить прокси"
 	if w.a.Modes.Status().Running {
 		t = "Остановить прокси"
@@ -153,16 +153,16 @@ func (w *window) command(id uintptr) {
 	case idToggle:
 		if w.a.Modes.Status().Running {
 			if e := w.a.Modes.StopSelected(); e != nil {
-				box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
+				box(w.hwnd, "lanNet", e.Error(), 0x10)
 			}
 		} else if e := w.a.Modes.Start(); e != nil {
-			box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
+			box(w.hwnd, "lanNet", e.Error(), 0x10)
 		}
 	case idTelegram:
 		if link := w.a.Modes.Status().Telegram.Link; link != "" {
 			_ = desktop.Open(link)
 		} else {
-			box(w.hwnd, "TG Tunnel", "Сначала запустите прокси", 0x40)
+			box(w.hwnd, "lanNet", "Сначала запустите прокси", 0x40)
 		}
 	case idUpdate:
 		w.show()
@@ -187,7 +187,7 @@ func (w *window) command(id uintptr) {
 			auto = !auto
 		}
 		if e := w.a.Preferences(ch, auto); e != nil {
-			box(w.hwnd, "TG Tunnel", e.Error(), 0x10)
+			box(w.hwnd, "lanNet", e.Error(), 0x10)
 		}
 		if w.ready {
 			w.view.Navigate(w.a.Panel.URL)
@@ -268,7 +268,7 @@ func main() {
 	}
 	runtime.LockOSThread()
 	if v, e := webviewloader.GetInstalledVersion(); e != nil || v == "" {
-		if box(0, "TG Tunnel", "Для встроенного окна требуется Microsoft Edge WebView2 Runtime. Открыть страницу установки?", 0x24) == 6 {
+		if box(0, "lanNet", "Для встроенного окна требуется Microsoft Edge WebView2 Runtime. Открыть страницу установки?", 0x24) == 6 {
 			_ = desktop.Open("https://developer.microsoft.com/microsoft-edge/webview2/")
 		}
 		return
@@ -277,7 +277,7 @@ func main() {
 	win = w
 	a, e := desktop.New(func() { call(user, "PostMessageW", w.hwnd, wmHide, 0, 0) }, func() { call(user, "PostMessageW", w.hwnd, wmExit, 0, 0) })
 	if e != nil {
-		box(0, "TG Tunnel", e.Error(), 0x10)
+		box(0, "lanNet", e.Error(), 0x10)
 		return
 	}
 	defer a.Close()
@@ -290,10 +290,10 @@ func main() {
 	class := str("TGTunnelWebViewWindow")
 	wc := wndClass{Size: uint32(unsafe.Sizeof(wndClass{})), Proc: syscall.NewCallback(proc), Instance: inst, Icon: w.icon, SmallIcon: w.icon, Cursor: call(user, "LoadCursorW", 0, 32512), Background: 6, Class: class}
 	if call(user, "RegisterClassExW", ptr(&wc)) == 0 {
-		box(0, "TG Tunnel", "Не удалось зарегистрировать окно", 0x10)
+		box(0, "lanNet", "Не удалось зарегистрировать окно", 0x10)
 		return
 	}
-	title := str("TG Tunnel — " + version.Current)
+	title := str("lanNet — " + version.Current)
 	width, height := a.WindowSize()
 	// Keep the remembered dimensions on the current screen.
 	sw, sh := int(call(user, "GetSystemMetrics", 0)), int(call(user, "GetSystemMetrics", 1))
@@ -307,7 +307,7 @@ func main() {
 	runtime.KeepAlive(class)
 	runtime.KeepAlive(title)
 	if w.hwnd == 0 {
-		box(0, "TG Tunnel", "Не удалось создать окно", 0x10)
+		box(0, "lanNet", "Не удалось создать окно", 0x10)
 		return
 	}
 	w.taskbar = uint32(call(user, "RegisterWindowMessageW", ptr(str("TaskbarCreated"))))
@@ -321,7 +321,7 @@ func main() {
 	}
 	view.SetGlobalPermission(edge.CoreWebView2PermissionStateDeny)
 	if !view.Embed(w.hwnd) {
-		box(w.hwnd, "TG Tunnel", "Не удалось открыть встроенную панель WebView2", 0x10)
+		box(w.hwnd, "lanNet", "Не удалось открыть встроенную панель WebView2", 0x10)
 		call(user, "DestroyWindow", w.hwnd)
 		return
 	}

@@ -57,6 +57,11 @@ try{
  await evalJS("document.getElementById('modal-close').click();document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=general]').click()");
  let generalReady=false;for(let i=0;i<60&&!generalReady;i++){generalReady=await evalJS("document.body.classList.contains('general-mode') && !!document.querySelector('[data-group]')");if(!generalReady)await sleep(100)}
  assert.ok(generalReady,'general mode failed');
+ assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),true);
+ await evalJS("document.getElementById('vpn-help-toggle').click()");
+ assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),false);
+ await evalJS("document.getElementById('vpn-help-toggle').click()");
+ assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),true);
  assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.running)"),false);
  assert.equal(await evalJS("document.getElementById('tg-connect').hidden"),true);
  assert.equal(await evalJS("fetch('api/status').then(r=>r.json()).then(s=>s.mode)"),'general');

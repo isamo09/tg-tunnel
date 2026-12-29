@@ -46,3 +46,5 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 
 #native-routing>summary{font-weight:650;cursor:pointer;margin:10px 0}#native-routing>button{margin-top:8px}
 #general-rules[open]>summary .chevron{transform:rotate(225deg)}
+
+.vpn-help{position:relative}.vpn-help-heading{display:flex;align-items:center;justify-content:space-between;gap:12px}.help-button{border:1px solid var(--line);border-radius:50%;width:30px;min-height:30px;height:30px;padding:0;font-size:16px;color:var(--accent);background:transparent;flex:none}.help-button:hover,.help-button[aria-expanded=true]{background:#ffffff0c;border-color:var(--accent)}.vpn-help-text{position:absolute;z-index:19;left:0;right:0;top:100%;box-shadow:0 12px 28px #0008;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#101722;line-height:1.5}

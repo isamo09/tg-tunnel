@@ -1,8 +1,10 @@
-# TG Tunnel
+# lanNet
 
-<p align="center"><img src="internal/panel/web/icon.svg" width="100" alt="TG Tunnel"></p>
+Ранее TG Tunnel. Старые установки обновляются без удаления при совпадении сертификата и идентификатора пакета. В релизах сохраняются старые совместимые имена файлов и новые имена lanNet.
 
-[![Build TG Tunnel](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml/badge.svg)](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center"><img src="internal/panel/web/icon.svg" width="100" alt="lanNet"></p>
+
+[![Build lanNet](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml/badge.svg)](https://github.com/isamo09/tg-tunnel/actions/workflows/build.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 **Локальный MTProto/WSS для Telegram и выборочная обработка TLS-трафика для других сервисов.** Единое Go-ядро, встроенная панель, Windows / Linux / macOS / Android.
 

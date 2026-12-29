@@ -18,7 +18,7 @@ var user = syscall.NewLazyDLL("user32.dll")
 
 func helperError(e error) {
 	text, _ := syscall.UTF16PtrFromString(e.Error())
-	title, _ := syscall.UTF16PtrFromString("TG Tunnel — update")
+	title, _ := syscall.UTF16PtrFromString("lanNet — update")
 	user.NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x10)
 }
 func apply(target, staged string, restart bool) error {

@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"errors"
 	"sort"
 	"strings"
 	"sync"
@@ -233,13 +234,20 @@ type trackedWire struct {
 	sends       int
 	lastReport  time.Time
 	reportBytes int64
+	firstReplyTimer *time.Timer
+	firstReplyLimit time.Duration // override for tests
+	firstReplyTimedOut, closed bool
 }
+
+var errFirstReplyTimeout=errors.New("Telegram: no first upstream reply")
 
 func (w *trackedWire) recv() ([]byte, error) {
 	b, e := w.wire.recv()
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.firstReplyTimedOut && len(b)==0 {return nil,errFirstReplyTimeout}
 	if len(b) > 0 {
+		if w.firstReplyTimer!=nil {w.firstReplyTimer.Stop();w.firstReplyTimer=nil}
 		now := time.Now()
 		if w.first.IsZero() {
 			w.first = now
@@ -269,10 +277,34 @@ func (w *trackedWire) send(b []byte) error {
 	w.mu.Lock()
 	w.sends++
 	w.mu.Unlock()
-	return w.wire.send(b)
+	if err:=w.wire.send(b);err!=nil{return err}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	// The first message is the relay header, not an application request.
+	// Time out a stalled fresh session only after the first real packet.
+	// Close rather than replay the client's encrypted request.
+	if w.sends>1 && w.first.IsZero() && !w.finished && !w.closed && w.firstReplyTimer==nil && !w.firstReplyTimedOut {
+		limit:=10*time.Second
+		if w.r.media {limit=7*time.Second}
+		if w.firstReplyLimit>0 {limit=w.firstReplyLimit}
+		w.firstReplyTimer=time.AfterFunc(limit,func(){
+			w.mu.Lock()
+			if w.finished||w.closed||!w.first.IsZero(){w.mu.Unlock();return}
+			w.firstReplyTimedOut=true
+			w.mu.Unlock()
+			w.wire.close()
+		})
+	}
+	return nil
 }
 func (w *trackedWire) requested() bool { w.mu.Lock(); defer w.mu.Unlock(); return w.sends > 1 }
-func (w *trackedWire) close()          { w.wire.close() }
+func (w *trackedWire) close() {
+	w.mu.Lock()
+	if w.firstReplyTimer!=nil {w.firstReplyTimer.Stop();w.firstReplyTimer=nil}
+	w.closed=true
+	w.mu.Unlock()
+	w.wire.close()
+}
 func (w *trackedWire) finish(upstreamFailure bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

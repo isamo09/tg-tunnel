@@ -10,9 +10,9 @@ try {
     go install github.com/tc-hib/go-winres@v0.3.3
     if ($LASTEXITCODE -ne 0) { throw "Resource compiler install failed" }
     $winres = Join-Path (go env GOPATH) 'bin/go-winres.exe'
-    & $winres simply --arch amd64,arm64 --icon dist/icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel'
+    & $winres simply --arch amd64,arm64 --icon dist/icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'lanNet' --file-description 'lanNet'
     if ($LASTEXITCODE -ne 0) { throw "Windows resource generation failed" }
-    & $winres simply --arch amd64,arm64 --icon dist/icons/icon.png --out cmd/tg-tray/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel Desktop'
+    & $winres simply --arch amd64,arm64 --icon dist/icons/icon.png --out cmd/tg-tray/rsrc --product-name 'lanNet' --file-description 'lanNet Desktop'
     if ($LASTEXITCODE -ne 0) { throw 'Tray resource generation failed' }
     $env:CGO_ENABLED = '0'
     foreach ($target in @('windows/amd64','windows/arm64','linux/amd64','linux/arm64','darwin/amd64','darwin/arm64')) {

@@ -33,7 +33,7 @@ public final class TunnelService extends VpnService {
     private final Runnable tick=new Runnable(){public void run(){if(destroyed)return;pollStatus();refresh();ui.postDelayed(this,750);}};
     @Override public void onCreate(){
         super.onCreate();
-        getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL,"TG Tunnel",NotificationManager.IMPORTANCE_LOW));
+        getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL,"lanNet",NotificationManager.IMPORTANCE_LOW));
         ui.post(tick);
     }
     private PendingIntent command(String action,int request){
@@ -71,7 +71,7 @@ public final class TunnelService extends VpnService {
         String status="TG: "+(tg?"работает":"выкл.")+"  •  Лок. VPN: "+(vpn?"работает":"выкл.");
         if(busy)status+="  ·  Переключение…";
         String detail=status+(startupError.isEmpty()?"":"\n"+startupError);
-        return new Notification.Builder(this,CHANNEL).setContentTitle("TG Tunnel")
+        return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet")
             .setContentText(status).setStyle(new Notification.BigTextStyle().bigText(detail))
             .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
             .addAction(new Notification.Action.Builder(tg?R.drawable.ic_stop:R.drawable.ic_start,tg?"TG: стоп":"TG: старт",command(tg?STOP_TG:START_TG,tg?2:3)).build())
@@ -175,7 +175,7 @@ public final class TunnelService extends VpnService {
         // Inspect the physical link before configuring address families.
         try{Network active=physicalNetwork(cm);properties=active==null?null:cm.getLinkProperties(active);}catch(SecurityException ignored){}
         boolean ipv6=hasIPv6Internet(properties);
-        Builder builder=new Builder().setSession("TG Tunnel · локальный VPN").setMtu(1500)
+        Builder builder=new Builder().setSession("lanNet · локальный VPN").setMtu(1500)
             .addAddress("10.231.0.2",30)
             .addDisallowedApplication(getPackageName());
         // Without IPv6 egress, do not offer an unreachable IPv6 route or DNS.
@@ -199,7 +199,7 @@ public final class TunnelService extends VpnService {
         // socket open. Do not claim successful protection on a failed protect().
         Mobile.setSocketProtector(fd->{
             boolean protectedSocket=false;
-            try{protectedSocket=protect((int)fd);}catch(RuntimeException e){android.util.Log.w("TG Tunnel","Socket protection failed",e);}
+            try{protectedSocket=protect((int)fd);}catch(RuntimeException e){android.util.Log.w("lanNet","Socket protection failed",e);}
             try{
                 Network network=physicalNetwork(cm);
                 if(network!=null){
@@ -208,7 +208,7 @@ public final class TunnelService extends VpnService {
                     }
                     return true;
                 }
-            }catch(Exception e){android.util.Log.w("TG Tunnel","Underlying socket binding failed",e);}
+            }catch(Exception e){android.util.Log.w("lanNet","Underlying socket binding failed",e);}
             return protectedSocket;
         });
         stage="запуск Go-ядра";
@@ -225,7 +225,7 @@ public final class TunnelService extends VpnService {
             return false;
         });vpnReady=true;
         }catch(Exception e){
-            android.util.Log.e("TG Tunnel","VPN startup failed: "+stage,e);
+            android.util.Log.e("lanNet","VPN startup failed: "+stage,e);
             closeVPN();
             throw new IllegalStateException("Локальный VPN — "+stage+": "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()),e);
         }

@@ -25,7 +25,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer a.Close()
-	w.SetTitle("TG Tunnel")
+	w.SetTitle("lanNet")
 	width, height := a.WindowSize()
 	w.SetSize(width, height, webview.HintNone)
 	w.SetSize(350, 480, webview.HintMin)

@@ -196,7 +196,7 @@ func main() {
 		}
 		defer ui.Close()
 	}
-	fmt.Println("TG Tunnel", version.Current)
+	fmt.Println("lanNet", version.Current)
 	fmt.Printf("Mode: %s\n", *mode)
 	if m.Status().Telegram.Running {
 		fmt.Printf("MTProto: 127.0.0.1:%d\n", m.Status().Telegram.Port)

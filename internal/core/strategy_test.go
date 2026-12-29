@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -169,4 +170,31 @@ func TestManualRoutePreference(t *testing.T) {
 	if e = p.SetRouteMode("invalid"); e == nil {
 		t.Fatal("accepted invalid preference")
 	}
+}
+
+type testStallWire struct{closed chan struct{};once sync.Once;reply chan []byte}
+func(w *testStallWire)send([]byte)error{return nil}
+func(w *testStallWire)recv()([]byte,error){select{case <-w.closed:return nil,io.EOF;case b:=<-w.reply:return b,nil}}
+func(w *testStallWire)close(){w.once.Do(func(){close(w.closed)})}
+func TestFirstReplyWatchdog(t *testing.T){
+	var a selector
+	base:=&testStallWire{closed:make(chan struct{}),reply:make(chan []byte,1)}
+	w:=&trackedWire{wire:base,a:&a,r:route{dc:4,media:true},s:strategy{name:"media"},since:time.Now(),firstReplyLimit:40*time.Millisecond}
+	defer w.close()
+	if err:=w.send([]byte("header"));err!=nil{t.Fatal(err)}
+	select{case <-base.closed:t.Fatal("header alone started watchdog");case <-time.After(70*time.Millisecond):}
+	if err:=w.send([]byte("request"));err!=nil{t.Fatal(err)}
+	if _,err:=w.recv();err!=errFirstReplyTimeout{t.Fatalf("expected timeout, got %v",err)}
+	w.finish(true)
+	if a.samples[key(w.r,w.s)].failures!=1{t.Fatal("timeout not recorded")}
+}
+func TestFirstReplyWatchdogLeavesEstablishedStream(t *testing.T){
+	var a selector
+	base:=&testStallWire{closed:make(chan struct{}),reply:make(chan []byte,1)}
+	w:=&trackedWire{wire:base,a:&a,r:route{dc:4,media:true},s:strategy{name:"media"},since:time.Now(),firstReplyLimit:70*time.Millisecond}
+	defer w.close()
+	w.send([]byte("header"));w.send([]byte("request"))
+	base.reply<-[]byte("answer")
+	if _,err:=w.recv();err!=nil{t.Fatal(err)}
+	select{case <-base.closed:t.Fatal("watchdog closed established media");case <-time.After(120*time.Millisecond):}
 }

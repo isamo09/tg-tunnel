@@ -10,10 +10,10 @@ install -m 644 icon.png "$icon"
 cat > "$shortcut" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=TG Tunnel
+Name=lanNet
 Exec="$bin"
 Icon=$icon
 Terminal=false
 Categories=Network;
 DESKTOP
-printf 'TG Tunnel installed: %s\n' "$bin"
+printf 'lanNet installed: %s\n' "$bin"

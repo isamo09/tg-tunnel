@@ -32,7 +32,7 @@ func defaultInterface(prefix string) (*net.Interface, error) {
 		i, e := strconv.Atoi(line)
 		if e != nil { continue }
 		iface, e := net.InterfaceByIndex(i)
-		if e != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || strings.HasPrefix(iface.Name,"TG Tunnel ") { continue }
+		if e != nil || iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || strings.HasPrefix(iface.Name,"TG Tunnel ") || strings.HasPrefix(iface.Name,"lanNet ") { continue }
 		addrs, e := iface.Addrs()
 		if e != nil { continue }
 		for _, addr := range addrs {
@@ -47,7 +47,7 @@ func underlying() (path, error) {
 	// Wintun and route installation require an elevated token, not merely
 	// membership in Administrators. Check before touching the network.
 	if !windows.GetCurrentProcessToken().IsElevated() {
-		return path{}, fmt.Errorf("Локальный VPN требует прав администратора Windows. Закройте TG Tunnel (включая трей), запустите EXE от имени администратора или отключите системный TUN для режима HTTP-прокси")
+		return path{}, fmt.Errorf("Локальный VPN требует прав администратора Windows. Закройте lanNet (включая трей), запустите EXE от имени администратора или отключите системный TUN для режима HTTP-прокси")
 	}
 	v4, e := defaultInterface("0.0.0.0/0")
 	if e != nil {

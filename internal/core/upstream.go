@@ -92,7 +92,10 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 	sticky := p.selectRoute.sticky(r, choices[0], time.Now())
 	launch()
 	firstStarted:=time.Now()
-	timer := time.NewTicker(1200 * time.Millisecond)
+	hedge:=1200*time.Millisecond
+	stickyGrace:=2400*time.Millisecond
+	if r.media {hedge=600*time.Millisecond;stickyGrace=1200*time.Millisecond}
+	timer := time.NewTicker(hedge)
 	defer timer.Stop()
 	var last error
 	for active > 0 {
@@ -101,7 +104,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 			cleanup(active)
 			return nil, "", fmt.Errorf("DC%d upstream unavailable: %w", r.dc, ctx.Err())
 		case <-timer.C:
-			if (!sticky || time.Since(firstStarted)>=2400*time.Millisecond) && active < 2 && next < len(choices) {
+			if (!sticky || time.Since(firstStarted)>=stickyGrace) && active < 2 && next < len(choices) {
 				launch()
 			}
 		case res := <-results:

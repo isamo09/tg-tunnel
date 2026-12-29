@@ -1,4 +1,4 @@
-name: Build TG Tunnel
+name: Build lanNet
 on:
   push:
     branches: [main, master]
@@ -25,7 +25,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v0.7.5-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.1-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -104,8 +104,8 @@ jobs:
         if: matrix.os == 'windows'
         run: |
           go install github.com/tc-hib/go-winres@v0.3.3
-          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel' --original-filename tg-tunnel-server.exe
-          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tray/rsrc --product-name 'TG Tunnel' --file-description 'TG Tunnel desktop' --original-filename tg-tunnel.exe
+          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tunnel/rsrc --product-name 'lanNet' --file-description 'lanNet' --original-filename tg-tunnel-server.exe
+          "$(go env GOPATH)/bin/go-winres" simply --arch '${{ matrix.arch }}' --icon icons/icon.png --out cmd/tg-tray/rsrc --product-name 'lanNet' --file-description 'lanNet desktop' --original-filename tg-tunnel.exe
       - name: Cross-compile and package
         env:
           GOOS: ${{ matrix.os }}
@@ -236,7 +236,7 @@ jobs:
           mkdir -p release-files
           for arch in amd64 arm64; do
             name="tg-tunnel-desktop-darwin-$arch"
-            app="package/TG Tunnel.app/Contents"
+            app="package/lanNet.app/Contents"
             mkdir -p "$app/MacOS" "$app/Resources"
             CGO_ENABLED=1 GOOS=darwin GOARCH="$arch" go build -tags desktop -buildvcs=false -trimpath -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -o "$app/MacOS/tg-tunnel" ./cmd/tg-tray
             cp icons/icon.icns "$app/Resources/icon.icns"
@@ -247,14 +247,14 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
             file "$app/MacOS/tg-tunnel"
             lipo "$app/MacOS/tg-tunnel" -verify_arch "$(if [[ $arch == amd64 ]]; then echo x86_64; else echo arm64; fi)"
-            codesign --force --sign - "package/TG Tunnel.app"
-            codesign --verify --deep --strict "package/TG Tunnel.app"
+            codesign --force --sign - "package/lanNet.app"
+            codesign --verify --deep --strict "package/lanNet.app"
             cp "$app/MacOS/tg-tunnel" "release-files/$name"
             cp LICENSE README.md package/
             (cd package && zip -yr "../release-files/$name.zip" .)
             rm -rf package
           done
-          app="package/TG Tunnel.app/Contents"
+          app="package/lanNet.app/Contents"
           mkdir -p "$app/MacOS" "$app/Resources"
           lipo -create release-files/tg-tunnel-desktop-darwin-amd64 release-files/tg-tunnel-desktop-darwin-arm64 -output "$app/MacOS/tg-tunnel"
           lipo "$app/MacOS/tg-tunnel" -verify_arch x86_64 arm64
@@ -265,8 +265,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${short#v}" "$app/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $TG_VERSION_CODE" "$app/Info.plist"
           plutil -lint "$app/Info.plist"
-          codesign --force --sign - "package/TG Tunnel.app"
-          codesign --verify --deep --strict "package/TG Tunnel.app"
+          codesign --force --sign - "package/lanNet.app"
+          codesign --verify --deep --strict "package/lanNet.app"
           cp LICENSE README.md package/
           (cd package && zip -yr ../release-files/tg-tunnel-desktop-darwin-universal.zip .)
       - uses: actions/upload-artifact@v4
@@ -298,9 +298,9 @@ jobs:
           gomobile init
           rm -rf package
           mkdir -p package
-          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios/arm64,iossimulator/arm64,iossimulator/amd64 -o package/TGTunnel.xcframework ./mobile
-          test -f package/TGTunnel.xcframework/Info.plist
-          plutil -lint package/TGTunnel.xcframework/Info.plist
+          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=ios/arm64,iossimulator/arm64,iossimulator/amd64 -o package/lanNet.xcframework ./mobile
+          test -f package/lanNet.xcframework/Info.plist
+          plutil -lint package/lanNet.xcframework/Info.plist
           cp LICENSE README.md package/
           cp -r licenses package/
           (cd package && zip -yr ../tg-tunnel-ios-library.zip .)
@@ -479,7 +479,7 @@ jobs:
           # Never publish temporary debug APKs from CI test artifacts.
           rm -f release/app-debug.apk release/tg-tunnel-ios-library.zip
           if [[ "$tag" != *-* ]]; then test -f release/tg-tunnel-android.apk; test -f release/tg-tunnel-desktop-darwin-universal.zip; fi
-          (cd release && sha256sum tg-tunnel-* > SHA256SUMS.txt)
+          (cd release && for f in tg-tunnel-*; do cp "$f" "lanNet-${f#tg-tunnel-}"; done; sha256sum tg-tunnel-* lanNet-* > SHA256SUMS.txt)
           printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
           release_flags=(--prerelease)
@@ -520,7 +520,7 @@ jobs:
           name: tg-tunnel-ios-library
           path: release
       - run: |
-          (cd release && sha256sum tg-tunnel-* > SHA256SUMS-ios.txt)
+          (cd release && cp tg-tunnel-ios-library.zip lanNet-ios-library.zip && sha256sum tg-tunnel-* lanNet-* > SHA256SUMS-ios.txt)
           gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}
