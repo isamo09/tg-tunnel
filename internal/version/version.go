@@ -125,6 +125,18 @@ func assetName(goos, arch string) string {
 	}
 	return ""
 }
+// Prefer canonical release names, while accepting older releases during migration.
+func assetNames(goos,arch string) []string {
+ old:=assetName(goos,arch)
+ if old==""{return nil}
+ if goos=="android"{return []string{"lanNet-android.apk","lanNet-debug.apk",old}}
+ canonical:="lanNet-"+strings.ReplaceAll(strings.TrimPrefix(old,"tg-tunnel-"),"darwin","macos")
+ return []string{canonical,old,"lanNet-"+strings.TrimPrefix(old,"tg-tunnel-")}
+}
+func IsAndroidAsset(asset string) bool {
+ for _,name:=range assetNames("android",""){if asset==name{return true}}
+ return false
+}
 func DefaultChannel() string {
 	if strings.Contains(Current, "-") {
 		return "prerelease"
@@ -181,13 +193,16 @@ func check(ctx context.Context, client *http.Client, url, current, goos, arch, c
 		out.URL = ReleasesURL + "/tag/" + r.Tag
 		out.Asset = ""
 		out.Download = ""
-		for _, a := range r.Assets {
-			if want := assetName(goos, arch); want != "" && a.Name == want {
-				out.Asset = want
-				out.Download = ReleasesURL + "/download/" + r.Tag + "/" + want
-				break
-			}
-		}
+		for _,want:=range assetNames(goos,arch) {
+            for _,a:=range r.Assets {
+                if a.Name==want {
+                    out.Asset=want
+                    out.Download=ReleasesURL+"/download/"+r.Tag+"/"+want
+                    break
+                }
+            }
+            if out.Asset!="" {break}
+        }
 	}
 	if !found {
 		return out, nil

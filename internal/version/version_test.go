@@ -70,3 +70,24 @@ func TestManualCheckBypassesCache(t *testing.T) {
 		t.Fatal(c, e, calls)
 	}
 }
+
+func TestCanonicalAssetMigration(t *testing.T) {
+ oldFlavor:=Flavor
+ defer func(){Flavor=oldFlavor}()
+ Flavor="desktop"
+ for _,tc:=range []struct{os,arch,want string}{
+  {"windows","amd64","lanNet-windows-amd64.exe"},
+  {"linux","arm64","lanNet-desktop-linux-arm64"},
+  {"darwin","amd64","lanNet-desktop-macos-amd64"},
+  {"android","arm64","lanNet-android.apk"},
+ }{
+  got:=assetNames(tc.os,tc.arch)
+  if len(got)<2||got[0]!=tc.want{t.Fatal(got)}
+  s:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+   fmt.Fprintf(w,`[{"tag_name":"v1.0.5","assets":[{"name":%q},{"name":%q}]}]`,got[1],got[0])
+  }))
+  result,err:=check(context.Background(),s.Client(),s.URL,"v1.0.4",tc.os,tc.arch,"stable")
+  s.Close()
+  if err!=nil||result.Asset!=tc.want||!result.Available{t.Fatal(result,err)}
+ }
+}

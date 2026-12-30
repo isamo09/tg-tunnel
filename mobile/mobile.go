@@ -288,7 +288,7 @@ func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if r.Latest != pathVersion || r.Latest == r.Current || r.Asset != "tg-tunnel-debug.apk" {
+	if r.Latest != pathVersion || r.Latest == r.Current || !version.IsAndroidAsset(r.Asset) {
 		return "", fmt.Errorf("release changed or incompatible asset; check again")
 	}
 	return version.DownloadCandidate(context.Background(), r, directory, updateProgress)

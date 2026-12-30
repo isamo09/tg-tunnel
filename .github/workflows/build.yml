@@ -25,7 +25,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.3]') && 'v1.0.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.4-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.4]') && 'v1.0.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.3]') && 'v1.0.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.5-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -329,6 +329,8 @@ jobs:
           cp binaries/tg-tunnel-desktop-linux-amd64 payload/amd64
           cp binaries/tg-tunnel-desktop-linux-arm64 payload/arm64
           unzip -p binaries/tg-tunnel-desktop-linux-amd64.zip icon.png > payload/icon.png
+          cp scripts/linux-tun-admin.sh payload/tun-admin.sh
+          cp internal/systemvpn/lannet-tun-helper.sh payload/tun-helper.sh
           tar -czf payload.tar.gz -C payload .
           cat scripts/linux-installer.sh payload.tar.gz > release-files/tg-tunnel-setup-linux-universal.run
           chmod +x release-files/*.run
@@ -465,8 +467,10 @@ jobs:
           if [[ -z "$prior" ]]; then echo "No previous APK available for comparison" >> android/APK-VERIFICATION.txt; fi
           while IFS= read -r prior; do
           [[ -n "$prior" ]] || continue
-          if gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern tg-tunnel-debug.apk --dir "$RUNNER_TEMP/previous-apk/$prior"; then
-            old="$RUNNER_TEMP/previous-apk/$prior/tg-tunnel-debug.apk"
+          old_dir="$RUNNER_TEMP/previous-apk/$prior"
+          if gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern lanNet-android.apk --dir "$old_dir" || gh release download "$prior" --repo "$GITHUB_REPOSITORY" --pattern tg-tunnel-debug.apk --dir "$old_dir"; then
+            old="$old_dir/lanNet-android.apk"
+            [[ -f "$old" ]] || old="$old_dir/tg-tunnel-debug.apk"
             oldcert=$("$signer" verify --print-certs "$old" | grep 'certificate SHA-256 digest:' | sort)
             newcert=$(grep 'certificate SHA-256 digest:' android/APK-VERIFICATION.txt | sort)
             oldpkg=$("$aapt" dump badging "$old" | sed -n '1p' | sed -E "s/.*name='([^']+)'.*/\1/")
@@ -529,6 +533,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release
@@ -548,12 +553,12 @@ jobs:
           # Never publish temporary debug APKs from CI test artifacts.
           rm -f release/app-debug.apk release/tg-tunnel-ios-library.zip
           if [[ "$tag" != *-* ]]; then test -f release/tg-tunnel-android.apk; test -f release/tg-tunnel-desktop-darwin-universal.zip; fi
-          (cd release && for f in tg-tunnel-*darwin*; do cp "$f" "${f/darwin/macos}"; done; for f in tg-tunnel-*; do cp "$f" "lanNet-${f#tg-tunnel-}"; done; sha256sum tg-tunnel-* lanNet-* > SHA256SUMS.txt)
           test -f release/tg-tunnel-setup-windows-universal.exe
           test -f release/tg-tunnel-setup-linux-universal.run
           test -f release/tg-tunnel-setup-macos-universal.pkg
+          bash scripts/release-assets.sh release "$tag"
           printf 'Installers: Windows x64/ARM64, Linux x64/ARM64 and macOS universal (unsigned/not notarized).\n\nReal Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
-          if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
+          if [[ -f release/lanNet-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/lanNet-android-verification.txt >> notes.md; fi
           release_flags=(--prerelease)
           if [[ "$tag" != *-* ]]; then release_flags=(--latest); fi
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
@@ -563,23 +568,6 @@ jobs:
             gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md "${release_flags[@]}"
           fi
 
-  publish-macos:
-    needs: [release, macos]
-    if: needs.release.result == 'success' && needs.macos.result == 'success'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: tg-tunnel-desktop-macos
-          path: release
-      - run: |
-          (cd release && sha256sum tg-tunnel-* > SHA256SUMS-macos.txt)
-          gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
-
   publish-ios:
     needs: [release, ios]
     if: needs.release.result == 'success' && needs.ios.result == 'success'
@@ -587,12 +575,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: tg-tunnel-ios-library
           path: release
       - run: |
-          (cd release && cp tg-tunnel-ios-library.zip lanNet-ios-library.zip && sha256sum tg-tunnel-* lanNet-* > SHA256SUMS-ios.txt)
+          bash scripts/release-assets.sh release "$TG_VERSION" SHA256SUMS-ios.txt
           gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
         env:
           GH_TOKEN: ${{ github.token }}

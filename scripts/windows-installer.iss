@@ -19,6 +19,8 @@ DisableDirPage=no
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+WizardResizable=yes
+DisableWelcomePage=no
 CloseApplications=yes
 RestartApplications=no
 [Languages]
@@ -35,18 +37,3 @@ Name: "{autoprograms}\lanNet"; Filename: "{app}\lanNet.exe"
 Name: "{autodesktop}\lanNet"; Filename: "{app}\lanNet.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\lanNet.exe"; Description: "{cm:LaunchProgram,lanNet}"; Flags: nowait postinstall skipifsilent
-[Code]
-var
-  OptionsPage: TInputOptionWizardPage;
-procedure InitializeWizard;
-begin
-  OptionsPage := CreateInputOptionPage(wpWelcome, 'Installation options', 'lanNet',
-    'Standard installation uses the recommended user folder.', True, False);
-  OptionsPage.Add('Standard installation');
-  OptionsPage.Add('Advanced: choose installation directory');
-  OptionsPage.SelectedValueIndex := 0;
-end;
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := (PageID = wpSelectDir) and (OptionsPage.SelectedValueIndex = 0);
-end;

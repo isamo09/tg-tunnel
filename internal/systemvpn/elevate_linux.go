@@ -4,12 +4,14 @@ package systemvpn
 
 import (
  "bufio"
+ _ "embed"
  "fmt"
  "io"
  "os"
  "os/exec"
  "strings"
  "sync"
+ "syscall"
  "time"
 
  "github.com/isamo09/tg-tunnel/internal/tunnel"
@@ -19,40 +21,8 @@ import (
 // Only the short-lived TUN setup shell is privileged. UI, proxy, updates and
 // user configuration remain unprivileged. The helper owns its interface and
 // removes it (including its routes) when its control pipe closes.
-const tunHelper = `
-set -eu
-PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export PATH
-name=$1
-uid=$2
-case "$name" in tgtun[0-9]*) ;; *) exit 2;; esac
-case "$name" in *[!a-z0-9]*) exit 2;; esac
-case "$uid" in ''|*[!0-9]*) exit 2;; esac
-test "$uid" = "${PKEXEC_UID:-}"
-ip tuntap add dev "$name" mode tun user "$uid"
-cleanup() { ip tuntap del dev "$name" mode tun >/dev/null 2>&1 || :; }
-trap cleanup EXIT
-trap 'exit 1' HUP INT TERM
-ip addr add 10.231.0.2/30 dev "$name"
-ip link set dev "$name" mtu 1500 up
-printf 'ready\n'
-IFS= read -r mode
-case "$mode" in v4|v6) ;; *) exit 2;; esac
-for route in 0.0.0.0/1 128.0.0.0/1; do
-  test -z "$(ip -4 route show exact "$route")"
-done
-if [ "$mode" = v6 ]; then
-  for route in ::/1 8000::/1; do test -z "$(ip -6 route show exact "$route")"; done
-fi
-if [ "$mode" = v6 ]; then ip -6 addr add fd82:7467:7475::2/64 dev "$name"; fi
-for route in 0.0.0.0/1 128.0.0.0/1; do ip -4 route add "$route" dev "$name"; done
-if [ "$mode" = v6 ]; then
-  for route in ::/1 8000::/1; do ip -6 route add "$route" dev "$name"; done
-fi
-printf 'configured\n'
-# EOF when the GUI exits, crashes, or stops the tunnel.
-IFS= read -r stop || :
-`
+//go:embed lannet-tun-helper.sh
+var tunHelper string
 
 type elevatedTUN struct {
  tunnel.Device
@@ -95,7 +65,15 @@ func elevatedDevice(name string)(tunnel.Device,string,error) {
  }
  path,e:=exec.LookPath("pkexec")
  if e!=nil {return nil,"",fmt.Errorf("TUN requires administrator rights; install polkit/pkexec and its authentication agent")}
- child:=exec.Command(path,"/bin/sh","-c",tunHelper,"lanNet-TUN",name,fmt.Sprint(os.Getuid()))
+ const installed="/usr/libexec/lannet/tun-helper"
+ // Only the installed, root-owned helper is eligible for persistent authorization.
+ var child *exec.Cmd
+ if info,err:=os.Lstat(installed);err==nil && info.Mode().IsRegular() && info.Mode().Perm()&0022==0 {
+  if st,ok:=info.Sys().(*syscall.Stat_t);ok && st.Uid==0 {
+   child=exec.Command(path,installed,name,fmt.Sprint(os.Getuid()))
+  }
+ }
+ if child==nil {child=exec.Command(path,"/bin/sh","-c",tunHelper,"lanNet-TUN",name,fmt.Sprint(os.Getuid()))}
  input,e:=child.StdinPipe();if e!=nil{return nil,"",e}
  output,e:=child.StdoutPipe();if e!=nil{input.Close();return nil,"",e}
  child.Stderr=os.Stderr

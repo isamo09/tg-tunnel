@@ -21,13 +21,13 @@ func main() {
 		log.Fatal("native WebView unavailable")
 	}
 	defer w.Destroy()
-	a, e := desktop.New(nil, func() { w.Terminate() })
+	applyDesktopIcon(w.Window())
+	a, e := desktop.New(desktopHide(w), func() { w.Terminate() })
 	if e != nil {
 		log.Fatal(e)
 	}
 	defer a.Close()
 	w.SetTitle("lanNet")
-	applyDesktopIcon(w.Window())
 	width, height := a.WindowSize()
 	w.SetSize(width, height, webview.HintNone)
 	w.SetSize(350, 480, webview.HintMin)
