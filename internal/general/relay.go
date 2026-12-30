@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync/atomic"
+ "sync"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func relayDatagrams(ctx context.Context,client,remote net.Conn,idle time.Duratio
 	relay:=func(dst,src net.Conn,count func(int64),reply func()){
 		defer client.Close()
 		defer remote.Close()
-		buf:=make([]byte,65535)
+		pooled:=relayBuffers.Get().(*[]byte);defer relayBuffers.Put(pooled);buf:=(*pooled)[:65535]
 		for ctx.Err()==nil{
 			left:=activity.remaining(idle)
 			if left<=0{expired.Store(true);return}
@@ -61,4 +62,13 @@ func relayDatagrams(ctx context.Context,client,remote net.Conn,idle time.Duratio
 	relay(client,remote,down,onReply)
 	<-done
 	return expired.Load()
+}
+
+
+// Reuse buffers across short-lived connections and grow the default copy
+// chunk to 64 KiB. Read/write activity and byte counts retain their semantics.
+var relayBuffers=sync.Pool{New:func()any{b:=make([]byte,64<<10);return &b}}
+func copyStream(dst io.Writer,src io.Reader)(int64,error){
+ b:=relayBuffers.Get().(*[]byte);defer relayBuffers.Put(b)
+ return io.CopyBuffer(dst,struct{io.Reader}{src},*b)
 }

@@ -51,10 +51,17 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, hos
 	oldErr:=err
 	remote.Close()
 	r.remove(remote)
-	ctx,cancel:=context.WithTimeout(r.ctx,4*time.Second)
-	replacement,err:=dial(ctx,"tcp",addr)
-	cancel()
-	if err!=nil {return remote,nil,fmt.Errorf("initial TLS: %v; retry TCP: %w",oldErr,err)}
+	// Prefer a different public address of this exact TLS name when the
+ // initial handshake produced no bytes. If unavailable, keep the original
+ // address and existing fallback technique.
+ replacement,target:=r.httpsAlternative.connect(r.ctx,dial,host,addr)
+ if replacement!=nil {p.httpsRecovered.Add(1);addr=target}
+ if replacement==nil {
+  ctx,cancel:=context.WithTimeout(r.ctx,4*time.Second)
+  replacement,err=dial(ctx,"tcp",addr)
+  cancel()
+ }else{err=nil}
+ if err!=nil {return remote,nil,fmt.Errorf("initial TLS: %v; retry TCP: %w",oldErr,err)}
 	if !r.add(replacement) {replacement.Close();return remote,nil,context.Canceled}
 	remote=replacement
 	p.tlsRetries.Add(1)

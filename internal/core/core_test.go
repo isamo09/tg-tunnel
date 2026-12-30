@@ -297,7 +297,7 @@ func TestTCPBridge(t *testing.T) {
 		if e != nil {
 			return nil, "", e
 		}
-		return &tcpWire{c}, "tcp", nil
+		return &tcpWire{c:c}, "tcp", nil
 	}
 	if e = p.Start(); e != nil {
 		t.Fatal(e)

@@ -223,7 +223,7 @@ func PanelAddress() string {
 	}
 	return web.URL
 }
-func ErrorJournal() string { mu.Lock();p:=proxy;mu.Unlock();if p==nil{return ""};return p.ErrorJournal() }
+func ErrorJournal(profile string) string { mu.Lock();p:=proxy;mu.Unlock();if p==nil{return ""};return p.ErrorJournal(profile) }
 func Status() string {
 	mu.Lock()
 	p := proxy

@@ -61,17 +61,24 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	ips,e:=net.DefaultResolver.LookupNetIP(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
-	for _,ip:=range alternativeIPs(original,ips) {
-		attempt,done:=context.WithTimeout(ctx,2*time.Second)
-		c,e:=dial(attempt,"tcp",net.JoinHostPort(ip.String(),port))
-		done()
-		if e==nil{
-			address:=net.JoinHostPort(ip.String(),port)
-			a.mu.Lock()
-			if _,exists:=a.next[key];exists{a.good[key]=cachedAlternative{address,time.Now().Add(30*time.Second)}}
-			a.mu.Unlock()
-			return c,address
-		}
-	}
+ candidates:=alternativeIPs(original,ips)
+ type outcome struct{c net.Conn;address string}
+ results:=make(chan outcome,len(candidates))
+ attempt,done:=context.WithTimeout(ctx,2*time.Second)
+ defer done()
+ for _,ip:=range candidates {
+  address:=net.JoinHostPort(ip.String(),port)
+  go func(){c,e:=dial(attempt,"tcp",address);if e!=nil {if c!=nil{c.Close()};c=nil};results<-outcome{c,address}}()
+ }
+ for remaining:=len(candidates);remaining>0;remaining--{
+  res:=<-results
+  if res.c==nil{continue}
+  done()
+  go func(n int){for i:=0;i<n;i++{if o:=<-results;o.c!=nil{o.c.Close()}}}(remaining-1)
+  a.mu.Lock()
+  if _,exists:=a.next[key];exists{a.good[key]=cachedAlternative{address:res.address,until:time.Now().Add(30*time.Second)}}
+  a.mu.Unlock()
+  return res.c,res.address
+ }
 	return nil,""
 }

@@ -304,7 +304,16 @@ func (p *Proxy) Status() Stats {
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
 func (p *Proxy) RecordTCPFallback() { p.tcpFallbackPackets.Add(1) }
-func (p *Proxy) ErrorJournal() string { return p.journal.Text()+"\nTelegram WSS:\n"+p.telegram.ErrorJournal() }
+func (p *Proxy) ErrorJournal() string {
+ // Keep the VPN part first, even when the embedded MTProto relay is noisy.
+ return recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)
+}
+func recentLog(s string,limit int)string{
+ if len(s)<=limit{return s}
+ s=s[len(s)-limit:]
+ if i:=strings.IndexByte(s,'\n');i>=0{s=s[i+1:]}
+ return "Earlier entries omitted from clipboard export.\n"+s
+}
 func (p *Proxy) recordDNSError(e error) {
  p.journal.Add("VPN DNS",e.Error())
 	p.errors.Add(1)
@@ -544,7 +553,7 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 	defer probe.finish()
 	go func() {
 		defer func() { firstHalf<-struct{}{};done <- struct{}{} }()
-		n, err := io.Copy(activityWriter{client,activity}, probe)
+		n, err := copyStream(activityWriter{client,activity}, probe)
 		p.down.Add(n)
 		if err!=nil {closeBoth()} else if c, ok := client.(*net.TCPConn); ok {_=c.CloseWrite()} else {client.Close()}
 	}()
@@ -592,7 +601,7 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 				return
 			}
 		}
-		nn, err := io.Copy(activityWriter{upstream,activity}, b.Reader)
+		nn, err := copyStream(activityWriter{upstream,activity}, b.Reader)
 		n += nn
 		p.up.Add(n)
 		if err!=nil {closeBoth()} else if c,ok:=upstream.(*net.TCPConn);ok{_=c.CloseWrite()}else{upstream.Close()}

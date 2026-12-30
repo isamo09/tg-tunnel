@@ -46,7 +46,9 @@ try{
  await evalJS("document.getElementById('menu-button').click();document.getElementById('debug-toggle').click()");
  assert.equal(await evalJS("document.getElementById('diagnostics').hidden"),false);
  assert.equal(await evalJS("!!document.getElementById('copy-errors')"),true);
- assert.match(await evalJS("fetch('api/error-journal',{method:'POST',headers:{'X-Tunnel-Control':'1'}}).then(r=>r.json()).then(s=>s.journal)"),/MTProto:[\s\S]*VPN:/);
+ assert.match(await evalJS("fetch('api/error-journal?profile=telegram',{method:'POST',headers:{'X-Tunnel-Control':'1'}}).then(r=>r.json()).then(s=>s.journal)"),/^MTProto:/);
+ assert.match(await evalJS("fetch('api/error-journal?profile=general',{method:'POST',headers:{'X-Tunnel-Control':'1'}}).then(r=>r.json()).then(s=>s.journal)"),/^VPN:/);
+ assert.equal(await evalJS("fetch('api/error-journal?profile=general',{method:'POST',headers:{'X-Tunnel-Control':'1'}}).then(r=>r.json()).then(s=>s.journal.includes('MTProto:'))"),false);
 
  await evalJS("document.getElementById('diagnostics').open=true;document.getElementById('strategies').open=true");
  assert.equal(await evalJS("document.querySelector('.hero').getBoundingClientRect().height"),before,'hero stretched by debug accordion');

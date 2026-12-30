@@ -198,3 +198,16 @@ func TestFirstReplyWatchdogLeavesEstablishedStream(t *testing.T){
 	if _,err:=w.recv();err!=nil{t.Fatal(err)}
 	select{case <-base.closed:t.Fatal("watchdog closed established media");case <-time.After(120*time.Millisecond):}
 }
+
+func TestCoolingStrategiesAreNotRetriedAsBatch(t *testing.T){
+ var a selector
+ r:=route{dc:1};now:=time.Now()
+ ss:=[]strategy{{name:"a"},{name:"b"},{name:"c"}}
+ a.observe(r,ss[0],now,0,0,true)
+ a.observe(r,ss[1],now,0,0,true)
+ got:=a.eligible(r,a.ordered(r,ss,now),now)
+ if len(got)!=1||got[0]!=ss[2]{t.Fatalf("expected only ready strategy: %v",got)}
+ a.observe(r,ss[2],now,0,0,true)
+ if got:=a.eligible(r,a.ordered(r,ss,now),now);len(got)!=1{t.Fatalf("only one probe expected: %v",got)}
+ if got:=a.eligible(r,a.ordered(r,ss,now.Add(time.Minute)),now.Add(time.Minute));len(got)!=3{t.Fatalf("recovery did not reopen candidates: %v",got)}
+}

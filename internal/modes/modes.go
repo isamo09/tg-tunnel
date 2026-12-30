@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+ "strings"
 )
 
 // Ports are loopback listener preferences; zero requests an automatic port.
@@ -200,7 +201,23 @@ func (m *Manager) statusLocked() Status {
 	}
 	return s
 }
-func (m *Manager) ErrorJournal() string { return "MTProto:\n"+m.TG.ErrorJournal()+"\nVPN:\n"+m.General.ErrorJournal() }
+// ErrorJournal exports only the selected profile. Bound clipboard size for
+// Android Binder, prioritizing the most recent entries.
+func (m *Manager) ErrorJournal(profile string) string {
+ var label,log string
+ switch profile {
+ case "general":label="VPN";log=m.General.ErrorJournal()
+ case "telegram":label="MTProto";log=m.TG.ErrorJournal()
+ default:return ""
+ }
+ const limit=128*1024
+ if len(log)>limit {
+  log=log[len(log)-limit:]
+  if i:=strings.IndexByte(log,'\n');i>=0{log=log[i+1:]}
+  log="Earlier entries omitted from clipboard export.\n"+log
+ }
+ return label+":\n"+log
+}
 func (m *Manager) Status() Status     { m.mu.Lock(); defer m.mu.Unlock(); return m.statusLocked() }
 func (m *Manager) Start() error       { m.mu.Lock(); defer m.mu.Unlock(); return m.startLocked() }
 func (m *Manager) startLocked() error { return m.startModeLocked(m.cfg.Mode) }

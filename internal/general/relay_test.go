@@ -1,6 +1,7 @@
 package general
 
 import (
+ "bytes"
 	"context"
 	"io"
 	"net"
@@ -37,4 +38,11 @@ func TestHalfCloseDrainTracksActivity(t *testing.T) {
 	}
 	select{case <-closed:case <-time.After(time.Second):t.Fatal("idle drain did not close")}
 	close(finished)
+}
+
+func TestPooledCopyPreservesStream(t *testing.T){
+ data:=bytes.Repeat([]byte("0123456789abcdef"),32768)
+ var out bytes.Buffer
+ n,err:=copyStream(&out,bytes.NewReader(data))
+ if err!=nil||n!=int64(len(data))||!bytes.Equal(out.Bytes(),data){t.Fatalf("copy failed: %d %v",n,err)}
 }

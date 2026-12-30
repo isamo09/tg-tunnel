@@ -351,7 +351,7 @@ func (p *Proxy) relay(ctx context.Context,c net.Conn,source io.Reader,r route,in
 	first := <-results
 	e = first.err
 	if t, ok := w.(*trackedWire); ok && ctx.Err() == nil {
-		t.finish(first.upstream && t.requested() && !delivered.Load())
+		t.finishWithInterrupt(first.upstream && t.requested() && !delivered.Load(),first.upstream && delivered.Load() && websocket.IsCloseError(e,websocket.CloseAbnormalClosure))
 	}
 	c.Close()
 	w.close()

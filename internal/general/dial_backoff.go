@@ -57,3 +57,15 @@ func (b *endpointBackoff) begin(address string,now time.Time)(bool,func()){
  b.probing[address]=true
  return true,func(){b.mu.Lock();delete(b.probing,address);b.mu.Unlock()}
 }
+
+// Refused DNS-over-TLS is not a timeout, but repeating the same refused
+// endpoint immediately wastes connection slots. Keep DNS encryption intact.
+func (b *endpointBackoff) refused(address string, now time.Time) {
+ b.mu.Lock();defer b.mu.Unlock()
+ if b.entries==nil{b.entries=make(map[string]endpointFailure)}
+ if len(b.entries)>=256 {for k:=range b.entries{delete(b.entries,k);break}}
+ e:=b.entries[address]
+ if now.Before(e.until){return}
+ e.count=2;e.last=now;e.until=now.Add(5*time.Second)
+ b.entries[address]=e
+}

@@ -37,7 +37,8 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 	if r.test {
 		path += "_test"
 	}
-	choices := p.selectRoute.ordered(r, p.strategies(r), time.Now())
+	now:=time.Now()
+ choices := p.selectRoute.eligible(r,p.selectRoute.ordered(r,p.strategies(r),now),now)
 	type outcome struct {
 		w       wire
 		kind    string
@@ -63,7 +64,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 				var c net.Conn
 				c, e = netpath.Dialer().DialContext(attempt, "tcp", net.JoinHostPort(s.ip, "443"))
 				if e == nil {
-					w = &tcpWire{c}
+					w = &tcpWire{c:c}
 				}
 			} else {
 				var ws *wsWire
@@ -133,6 +134,8 @@ func dialWS(ctx context.Context, endpoint, ip string) (*wsWire, error) {
 func dialWSRoots(ctx context.Context, endpoint, ip string, roots *x509.CertPool) (*wsWire, error) {
 	return dialWSStrategy(ctx, endpoint, strategy{ip: ip, network: "tcp"}, roots)
 }
+var wsWritePool sync.Pool
+
 func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x509.CertPool) (*wsWire, error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	if s.tls12 {
@@ -141,7 +144,7 @@ func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x50
 	if s.tls13 {
 		tlsCfg.MinVersion = tls.VersionTLS13
 	}
-	d := websocket.Dialer{HandshakeTimeout: 5 * time.Second, Subprotocols: []string{"binary"}, TLSClientConfig: tlsCfg}
+	d := websocket.Dialer{ReadBufferSize:16<<10, WriteBufferSize:16<<10, WriteBufferPool:&wsWritePool, HandshakeTimeout: 5 * time.Second, Subprotocols: []string{"binary"}, TLSClientConfig: tlsCfg}
 	d.NetDialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if s.ip != "" {
 			_, port, e := net.SplitHostPort(addr)
@@ -228,14 +231,15 @@ func (w *wsWire) recv() ([]byte, error) {
 }
 func (w *wsWire) close() { w.once.Do(func() { close(w.done); w.c.Close() }) }
 
-type tcpWire struct{ c net.Conn }
+type tcpWire struct{ c net.Conn; recvBuf []byte }
 
 func (w *tcpWire) send(b []byte) error {
 	w.c.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	return writeAll(w.c, b)
 }
 func (w *tcpWire) recv() ([]byte, error) {
-	b := make([]byte, 64<<10)
+	if w.recvBuf==nil{w.recvBuf=make([]byte,64<<10)}
+ b:=w.recvBuf
 	n, e := w.c.Read(b)
 	if n > 0 {
 		return b[:n], nil

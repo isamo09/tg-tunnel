@@ -11,6 +11,7 @@ import (
 	"net"
 	"strings"
 	"sync/atomic"
+ "syscall"
 	"time"
 )
 
@@ -159,6 +160,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	}
 	if blocked {
 		p.tcpDialDeferred.Add(1)
+  if port=="53"||port=="853" {return}
 		select {case <-r.ctx.Done():case <-time.After(time.Second):}
 		return
 	}
@@ -180,7 +182,11 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				}
 			}
 			if port == "53" || port == "853" {
-				p.recordDNSError(err)
+    if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
+     r.dialBackoff.refused(address,time.Now())
+     if port=="853" {err=fmt.Errorf("%w; DNS-over-TLS endpoint refused connection (encrypted DNS is not downgraded)",err)}
+    }
+    p.recordDNSError(err)
 			} else {
 				p.recordError(err)
 			}
@@ -227,7 +233,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				p.down.Add(int64(n))
 				if err!=nil || n!=len(prefix) {closeBoth();return}
 			}
-			n, err := io.Copy(activityWriter{c,activity}, probe)
+			n, err := copyStream(activityWriter{c,activity}, probe)
 			p.down.Add(n)
 			if failedHost := probe.failedBeforeResponse(); failedHost!="" && r.ctx.Err()==nil {
 				if err==nil {err=io.EOF}
@@ -347,7 +353,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 		}
 	}
-	n, err := io.Copy(activityWriter{remote,activity}, b)
+	n, err := copyStream(activityWriter{remote,activity}, b)
 	p.up.Add(n)
 	if err!=nil {closeBoth()} else if w, ok := remote.(interface{ CloseWrite() error }); ok {
 		_ = w.CloseWrite()

@@ -74,6 +74,22 @@ func (a *selector) ordered(r route, ss []strategy, now time.Time) []strategy {
 	sort.SliceStable(out, func(i, j int) bool { return score(out[i]) > score(out[j]) })
 	return out
 }
+// Avoid dialing every known-dead variant on each new client session.
+func (a *selector) eligible(r route,ordered []strategy,now time.Time) []strategy {
+ a.mu.Lock();defer a.mu.Unlock()
+ if a.mode!=""&&a.mode!="auto"{return ordered}
+ var ready []strategy
+ earliest:=time.Time{}
+ var probe strategy
+ for _,s:=range ordered {
+  v:=a.samples[key(r,s)]
+  if !now.Before(v.retry){ready=append(ready,s);continue}
+  if earliest.IsZero()||v.retry.Before(earliest){earliest=v.retry;probe=s}
+ }
+ if len(ready)>0{return ready}
+ if !earliest.IsZero(){return []strategy{probe}}
+ return ready
+}
 func (a *selector) sticky(r route, s strategy, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -305,7 +321,8 @@ func (w *trackedWire) close() {
 	w.mu.Unlock()
 	w.wire.close()
 }
-func (w *trackedWire) finish(upstreamFailure bool) {
+func (w *trackedWire) finish(upstreamFailure bool) { w.finishWithInterrupt(upstreamFailure,false) }
+func (w *trackedWire) finishWithInterrupt(upstreamFailure,abnormal bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.finished {
@@ -313,7 +330,7 @@ func (w *trackedWire) finish(upstreamFailure bool) {
 	}
 	w.finished = true
 
-	if upstreamFailure && w.first.IsZero() {
+	if upstreamFailure && w.first.IsZero() || abnormal && !w.first.IsZero() && time.Since(w.first)<20*time.Second && w.n<64*1024 {
 		w.a.observe(w.r, w.s, time.Now(), 0, 0, true)
 		return
 	}

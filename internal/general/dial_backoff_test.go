@@ -34,3 +34,14 @@ func TestSingleRetryAfterTimeout(t *testing.T){
  done()
  ok,done=b.begin(address,now);if !ok{t.Fatal("retry not released")};done()
 }
+
+func TestRefusedDNSBackoff(t *testing.T){
+ var b endpointBackoff
+ now:=time.Now();addr:="192.0.2.1:853"
+ b.refused(addr,now)
+ if !b.blocked(addr,now.Add(time.Second)){t.Fatal("refused DNS not delayed")}
+ if b.blocked("192.0.2.1:53",now.Add(time.Second)){t.Fatal("other port affected")}
+ if b.blocked(addr,now.Add(6*time.Second)){t.Fatal("retry did not resume")}
+ b.success(addr)
+ if b.blocked(addr,now){t.Fatal("successful connection did not clear backoff")}
+}
