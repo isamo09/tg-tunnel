@@ -75,10 +75,28 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
   if res.c==nil{continue}
   done()
   go func(n int){for i:=0;i<n;i++{if o:=<-results;o.c!=nil{o.c.Close()}}}(remaining-1)
-  a.mu.Lock()
-  if _,exists:=a.next[key];exists{a.good[key]=cachedAlternative{address:res.address,until:time.Now().Add(30*time.Second)}}
-  a.mu.Unlock()
   return res.c,res.address
  }
 	return nil,""
+}
+
+// Cache only a different address which has returned a TLS handshake byte.
+// A TCP connect alone is not evidence that the route works.
+func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
+ if target=="" || target==original {return}
+ key:=host+"|"+original
+ a.mu.Lock();defer a.mu.Unlock()
+ if _,ok:=a.next[key];ok {if a.good==nil{a.good=make(map[string]cachedAlternative)};a.good[key]=cachedAlternative{address:target,until:now.Add(30*time.Second)}}
+}
+func (a *httpsAlternatives) invalidate(host,original,target string) {
+ key:=host+"|"+original
+ a.mu.Lock();defer a.mu.Unlock()
+ if a.good[key].address==target {delete(a.good,key)}
+}
+
+func (a *httpsAlternatives) preferred(host,original string,now time.Time) string {
+ a.mu.Lock();defer a.mu.Unlock()
+ candidate:=a.good[host+"|"+original]
+ if now.Before(candidate.until){return candidate.address}
+ return ""
 }

@@ -21,7 +21,7 @@ func singleClientHello(b []byte) bool {
 
 // retryHello owns at most one new upstream socket. Stop once ANY server byte
 // is received (even a TLS alert); never replay after the peer has responded.
-func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, host string, record []byte, token uint64) (net.Conn, []byte,error) {
+func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, original, host string, record []byte, token uint64) (net.Conn, []byte,error) {
 	failed := false
 	defer func(){p.routes.finishProbe(host,token,failed,time.Now())}()
 	choice := p.routes.pick(host)
@@ -42,6 +42,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, hos
 		failed=prefix[0]!=22 && prefix[0]!=23
 		p.routes.report(host,choice,prefix[0]==22||prefix[0]==23,time.Now())
 		p.routes.measured(choice,latency)
+        if failed {r.httpsAlternative.invalidate(host,original,addr)} else {r.httpsAlternative.confirm(host,original,addr,time.Now())}
 		return remote,prefix,nil
 	}
 	if r.ctx.Err()!=nil {return remote,nil,r.ctx.Err()}
@@ -49,14 +50,16 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, hos
 	p.routes.report(host,choice,false,time.Now())
 	if err==nil {err=io.ErrUnexpectedEOF}
 	oldErr:=err
+    r.httpsAlternative.invalidate(host,original,addr)
 	remote.Close()
 	r.remove(remote)
 	// Prefer a different public address of this exact TLS name when the
  // initial handshake produced no bytes. If unavailable, keep the original
  // address and existing fallback technique.
- replacement,target:=r.httpsAlternative.connect(r.ctx,dial,host,addr)
+ replacement,target:=r.httpsAlternative.connect(r.ctx,dial,host,original)
  if replacement!=nil {p.httpsRecovered.Add(1);addr=target}
  if replacement==nil {
+  addr=original
   ctx,cancel:=context.WithTimeout(r.ctx,4*time.Second)
   replacement,err=dial(ctx,"tcp",addr)
   cancel()
@@ -65,17 +68,21 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, hos
 	if !r.add(replacement) {replacement.Close();return remote,nil,context.Canceled}
 	remote=replacement
 	p.tlsRetries.Add(1)
-	next:=nextTechnique(choice)
+	next:=p.routes.pick(host)
+ if next==choice {next=nextTechnique(choice)}
 	prefix,err,latency=attempt(remote,next,5*time.Second)
 	if len(prefix)>0 {
 		if prefix[0]==22||prefix[0]==23 {
 			p.routes.confirmedFallback(host,choice,next,latency)
 			p.tlsRecovered.Add(1)
+            r.httpsAlternative.confirm(host,original,addr,time.Now())
 			failed=false
-		}
+		} else {r.httpsAlternative.invalidate(host,original,addr)}
 		return remote,prefix,nil
 	}
 	if err==nil {err=io.ErrUnexpectedEOF}
+    r.httpsAlternative.invalidate(host,original,addr)
 	p.routes.report(host,next,false,time.Now())
+    p.routes.failedPair(host,choice,next,time.Now())
 	return remote,nil,fmt.Errorf("initial TLS: %v; retry TLS: %w",oldErr,err)
 }

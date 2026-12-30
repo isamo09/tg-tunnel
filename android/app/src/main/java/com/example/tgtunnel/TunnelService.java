@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.*;
 import android.os.*;
 import android.net.*;
+import android.widget.RemoteViews;
 import java.net.*;
 import java.util.*;
 import java.security.SecureRandom;
@@ -68,15 +69,36 @@ public final class TunnelService extends VpnService {
     private Notification notification(){
         boolean tg=telegramRunning(),vpn=vpnReady;
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-        String status="TG: "+(tg?"работает":"выкл.")+"  •  Лок. VPN: "+(vpn?"работает":"выкл.");
-        if(busy)status+="  ·  Переключение…";
-        String detail=status+(startupError.isEmpty()?"":"\n"+startupError);
+        final int green=0xffa2eacc,purple=0xffd1b3f6,muted=0xffa1adbf;
+        String tgStatus=(tg?"● ":"○ ")+"TG · "+(tg?"вкл.":"выкл.");
+        String vpnStatus=(vpn?"● ":"○ ")+"VPN · "+(vpn?"вкл.":"выкл.");
+        String status=tgStatus+"  •  "+vpnStatus;
+        String summary=busy?"Переключение…":!startupError.isEmpty()?"Ошибка · откройте приложение":tg||vpn?"Локальные службы работают":"Службы остановлены";
+        RemoteViews compact=new RemoteViews(getPackageName(),R.layout.notification_tunnel_compact);
+        RemoteViews expanded=new RemoteViews(getPackageName(),R.layout.notification_tunnel_expanded);
+        for(RemoteViews view:new RemoteViews[]{compact,expanded}){
+            view.setTextViewText(R.id.notif_tg,tgStatus);
+            view.setTextColor(R.id.notif_tg,tg?green:muted);
+            view.setTextViewText(R.id.notif_vpn,vpnStatus);
+            view.setTextColor(R.id.notif_vpn,vpn?purple:muted);
+        }
+        expanded.setTextViewText(R.id.notif_summary,summary);
+        expanded.setTextViewText(R.id.notif_tg_action,busy?"…":tg?"Стоп":"Старт");
+        expanded.setTextViewText(R.id.notif_vpn_action,busy?"…":vpn?"Стоп":"Старт");
+        expanded.setTextColor(R.id.notif_tg_action,busy?muted:green);
+        expanded.setTextColor(R.id.notif_vpn_action,busy?muted:purple);
+        expanded.setOnClickPendingIntent(R.id.notif_exit,command(EXIT,4));
+        if(!busy){
+            expanded.setOnClickPendingIntent(R.id.notif_tg_action,command(tg?STOP_TG:START_TG,tg?2:3));
+            expanded.setOnClickPendingIntent(R.id.notif_vpn_action,vpn?command(STOP_VPN,5):vpnStartIntent());
+        }
         return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet")
-            .setContentText(status).setStyle(new Notification.BigTextStyle().bigText(detail))
-            .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(new Notification.Action.Builder(tg?R.drawable.ic_stop:R.drawable.ic_start,tg?"TG: стоп":"TG: старт",command(tg?STOP_TG:START_TG,tg?2:3)).build())
-            .addAction(new Notification.Action.Builder(vpn?R.drawable.ic_stop:R.drawable.ic_start,vpn?"VPN: стоп":"VPN: старт",vpn?command(STOP_VPN,5):vpnStartIntent()).build())
-            .addAction(new Notification.Action.Builder(R.drawable.ic_exit,"Выход",command(EXIT,4)).build()).build();
+            .setContentText(status).setSubText(busy?"Переключение…":null)
+            .setStyle(new Notification.DecoratedCustomViewStyle())
+            .setCustomContentView(compact).setCustomBigContentView(expanded)
+            .setColor(vpn?purple:tg?green:muted).setShowWhen(false)
+            .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build();
     }
     private void refresh(){
         String next=telegramRunning()+":"+vpnReady+":"+busy+":"+startupError;

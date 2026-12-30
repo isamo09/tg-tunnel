@@ -183,7 +183,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 			if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
      r.dialBackoff.refused(address,time.Now())
-     if port=="853" {err=fmt.Errorf("%w; DNS-over-TLS endpoint refused connection (encrypted DNS is not downgraded)",err)}
+     if port=="853" {err=fmt.Errorf("%w; DNS-over-TLS endpoint refused connection (encrypted DNS is not downgraded; check Android Private DNS or the network DNS settings)",err)}
     }
     if port == "53" || port == "853" {
     p.recordDNSError(err)
@@ -224,7 +224,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	var probe *tlsProbe
 	startRelay := func(prefix []byte) {
 		go watchDrain(r.ctx,firstHalf,finished,activity,60*time.Second,closeBoth)
-		probe = &tlsProbe{source: remote, routes: &p.routes}
+		probe = &tlsProbe{source: remote, routes: &p.routes,onResult:func(name string,success bool){
+            if success {r.httpsAlternative.confirm(name,address,effectiveAddress,time.Now())} else {r.httpsAlternative.invalidate(name,address,effectiveAddress)}
+        }}
 		go func() {
 			defer close(done)
 			defer func(){firstHalf<-struct{}{}}()
@@ -236,6 +238,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			n, err := copyStream(activityWriter{c,activity}, probe)
 			p.down.Add(n)
 			if failedHost := probe.failedBeforeResponse(); failedHost!="" && r.ctx.Err()==nil {
+                r.httpsAlternative.invalidate(failedHost,address,effectiveAddress)
 				if err==nil {err=io.EOF}
 				p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %v",failedHost,err))
 			}
@@ -296,7 +299,24 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			if size >= 8 && size <= 16384 && b.Buffered() >= size+5 {
 				hello,_ := b.Peek(size+5)
 				if singleClientHello(hello) {
-					p.routes.pick(host)
+                    // A previously observed TLS response on another DNS address
+                    // is useful to other flows, not merely the elected retry.
+                    // Do not change destination when only TCP was confirmed.
+                    if effectiveAddress==address {
+                        if target:=r.httpsAlternative.preferred(host,address,time.Now());target!="" {
+                            ctx,cancel:=context.WithTimeout(r.ctx,2*time.Second)
+                            alt,err:=dial(ctx,"tcp",target)
+                            cancel()
+                            if err==nil && alt!=nil && r.add(alt) {
+                                remote.Close();r.remove(remote);remote=alt;effectiveAddress=target
+                                p.httpsRecovered.Add(1)
+                            } else {
+                                if alt!=nil{alt.Close()}
+                                r.httpsAlternative.invalidate(host,address,target)
+                            }
+                        }
+                    }
+                    p.routes.pick(host)
 					token:=p.routes.claimProbe(host,time.Now())
 					if token==0 {
 						p.tlsRetrySuppressed.Add(1)
@@ -307,7 +327,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					record := append([]byte(nil),hello...)
 					_,_ = b.Discard(len(record))
 					var err error
-					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,host,record,token)
+					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,address,host,record,token)
 					if err!=nil {
 						if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
 						return

@@ -16,6 +16,7 @@ var techniques = []string{"direct", "records", "split", "records+split"}
 type routeHistory struct {
 	choice, failures int
 	changed          time.Time
+ confirmed bool
 	probeToken uint64
 	probeUntil, probeCooldown time.Time
 	probeMisses int
@@ -61,16 +62,23 @@ func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
 	if success {
 		a.successes++
 		h.failures = 0
+        if h.changed.IsZero(){h.changed=now}
+        h.confirmed = true
 		h.probeMisses=0
 		h.probeCooldown=time.Time{}
 	} else {
 		a.failures++
 		h.failures++
-		if h.failures >= 2 && (h.changed.IsZero() || now.Sub(h.changed) >= 15*time.Second) {
+		hold := 2*time.Second
+        if h.confirmed {hold=15*time.Second}
+        if h.failures >= 2 && (h.changed.IsZero() || now.Sub(h.changed) >= hold) {
 			h.choice = (h.choice + 1) % len(techniques)
 			a.switches++
 			h.failures = 0
 			h.changed = now
+            h.confirmed = false
+            h.probeCooldown=time.Time{}
+            h.probeMisses=0
 		}
 	}
 	a.hosts[host] = h
@@ -124,6 +132,7 @@ type tlsProbe struct {
 	first          byte
 	seen, reported bool
 	remoteEnded bool
+ onResult func(string,bool)
 }
 
 func (p *tlsProbe) begin(host, choice string) {
@@ -145,7 +154,9 @@ func (p *tlsProbe) observe() {
 	}
 	p.reported = true
 	p.routes.measured(p.choice, time.Since(p.began))
-	p.routes.report(p.host, p.choice, p.first == 22 || p.first == 23, time.Now())
+	success:=p.first == 22 || p.first == 23
+ p.routes.report(p.host, p.choice, success, time.Now())
+ if p.onResult!=nil {p.onResult(p.host,success)}
 }
 func (p *tlsProbe) Read(b []byte) (int, error) {
 	n, e := p.source.Read(b)
@@ -200,6 +211,7 @@ func (a *autoRoutes) confirmedFallback(host, failed, next string, latency time.D
 		}
 	}
 	h.failures = 0
+    h.confirmed = true
 	h.probeMisses=0
 	h.probeCooldown=time.Time{}
 	a.hosts[host] = h
@@ -243,7 +255,9 @@ func (a *autoRoutes) finishProbe(host string, token uint64, failed bool, now tim
 	h.probeUntil = time.Time{}
 	if failed {
 		if h.probeMisses<4 {h.probeMisses++}
-		h.probeCooldown=now.Add((8*time.Second)<<uint(h.probeMisses-1))
+        base:=2*time.Second
+        if h.confirmed {base=8*time.Second}
+        h.probeCooldown=now.Add(base<<uint(h.probeMisses-1))
 	} else {
 		h.probeMisses=0
 		h.probeCooldown=time.Time{}
@@ -255,4 +269,24 @@ func (p *tlsProbe) failedBeforeResponse() string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if !p.began.IsZero() && !p.seen && p.remoteEnded {return p.host};return ""
+}
+
+// Both candidates in one bounded probe failed before receiving server bytes.
+// Advance an unconfirmed route rather than repeating the same unsuccessful pair.
+func (a *autoRoutes) failedPair(host,first,last string,now time.Time) {
+ a.mu.Lock();defer a.mu.Unlock()
+ h,ok:=a.hosts[host]
+ if !ok||h.confirmed{return}
+ current:=techniques[h.choice]
+ if current!=first&&current!=last{return}
+ if !h.changed.IsZero()&&now.Sub(h.changed)<2*time.Second{return}
+ for i,t:=range techniques {
+  if t==last {
+   next:=(i+1)%len(techniques)
+   if next==h.choice{return}
+   h.choice=next;h.failures=0;h.changed=now
+   h.probeCooldown=time.Time{};h.probeMisses=0
+   a.switches++;a.hosts[host]=h;return
+  }
+ }
 }
