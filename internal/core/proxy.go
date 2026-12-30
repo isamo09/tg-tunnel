@@ -364,7 +364,9 @@ func (p *Proxy) relay(ctx context.Context,c net.Conn,source io.Reader,r route,in
 	if ctx.Err() == nil && first.upstream && delivered.Load() && (websocket.IsCloseError(e, websocket.CloseAbnormalClosure) || (!errors.Is(e, io.EOF) && !errors.Is(e, net.ErrClosed))) {
 		p.interrupted.Add(1)
 		p.errMu.Lock()
-		p.lastInterrupt = fmt.Sprintf("DC%d: %v", r.dc, e)
+		if t,ok:=w.(*trackedWire);ok {
+    p.lastInterrupt=fmt.Sprintf("DC%d (%s, %s): %v",r.dc,t.s.name,time.Since(t.since).Round(time.Second),e)
+ } else {p.lastInterrupt = fmt.Sprintf("DC%d: %v", r.dc, e)}
  p.journal.Add("MTProto interruption",p.lastInterrupt)
 		p.errMu.Unlock()
 		return nil

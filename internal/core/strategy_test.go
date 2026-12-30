@@ -211,3 +211,15 @@ func TestCoolingStrategiesAreNotRetriedAsBatch(t *testing.T){
  if got:=a.eligible(r,a.ordered(r,ss,now),now);len(got)!=1{t.Fatalf("only one probe expected: %v",got)}
  if got:=a.eligible(r,a.ordered(r,ss,now.Add(time.Minute)),now.Add(time.Minute));len(got)!=3{t.Fatalf("recovery did not reopen candidates: %v",got)}
 }
+
+func TestOlderSessionCannotEraseCooldown(t *testing.T) {
+ var a selector
+ r:=route{dc:2};s:=strategy{name:"primary"}
+ began:=time.Now()
+ a.observe(r,s,began,time.Millisecond,0,false)
+ a.observe(r,s,began.Add(5*time.Second),0,0,true)
+ a.observeSince(r,s,began.Add(6*time.Second),began,time.Millisecond,1000,false)
+ if a.sticky(r,s,began.Add(6*time.Second)){t.Fatal("old session cleared failure")}
+ a.observeSince(r,s,began.Add(7*time.Second),began.Add(6*time.Second),time.Millisecond,0,false)
+ if !a.sticky(r,s,began.Add(7*time.Second)){t.Fatal("fresh session cannot recover")}
+}

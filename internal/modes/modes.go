@@ -292,6 +292,21 @@ func (m *Manager) startModeLocked(mode string) error {
 	}
 }
 func (m *Manager) Stop() { m.mu.Lock(); defer m.mu.Unlock(); m.stopGeneralLocked(); m.TG.Stop() }
+// StopAll is an explicit user exit: close both services even if persisting
+// the disabled auto-restore flags fails. Ordinary process shutdown preserves them.
+func (m *Manager) StopAll() error {
+ m.mu.Lock()
+ defer m.mu.Unlock()
+ c := m.cfg
+ v := false
+ c.TelegramWanted = &v
+ c.GeneralWanted = false
+ err := m.save(c)
+ m.cfg = c
+ m.stopGeneralLocked()
+ m.TG.Stop()
+ return err
+}
 func (m *Manager) Select(mode string) error {
 	if mode != "telegram" && mode != "general" {
 		return fmt.Errorf("invalid mode")

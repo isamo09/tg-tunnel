@@ -214,6 +214,24 @@ func Stop() {
 	}
 }
 
+// StopAll is the user's explicit exit, unlike Stop during process teardown.
+func StopAll(profile string) error {
+ lifecycle.Lock()
+ defer lifecycle.Unlock()
+ mu.Lock()
+ p, w := proxy, web
+ proxy, web = nil, nil
+ mu.Unlock()
+ if w != nil { _ = w.Close() }
+ if p == nil && profile != "" {
+  var e error
+  p,e=rulesManager(profile)
+  if e!=nil{return e}
+ }
+ if p != nil { return p.StopAll() }
+ return nil
+}
+
 // PanelAddress returns the running panel address (empty if the service has not started).
 func PanelAddress() string {
 	mu.Lock()

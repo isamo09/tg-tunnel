@@ -102,3 +102,9 @@ func TestDirectDC2Bootstrap(t *testing.T) {
  }
  if _,ok:=directRoute("149.154.167.99:443");ok{t.Fatal("unverified HTTPS address mapped to DC")}
 }
+
+func TestDirectDC2MediaEndpoint(t *testing.T) {
+ r,ok:=directRoute("149.154.162.123:443")
+ if !ok||r.dc!=2||!r.media{t.Fatal("DC2 media endpoint not recognized")}
+ if UnknownTelegramDC("149.154.162.123:443"){t.Fatal("known media endpoint marked unknown")}
+}

@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+ "strings"
 	"time"
 )
 
@@ -17,6 +18,12 @@ type httpsAlternatives struct {
 	good map[string]cachedAlternative
 }
 type cachedAlternative struct {address string; until time.Time}
+func hostFamilyKey(host,address string) string {
+ h,p,e:=net.SplitHostPort(address);if e!=nil{return ""}
+ ip,e:=netip.ParseAddr(h);if e!=nil||!ip.IsGlobalUnicast()||ip.IsPrivate(){return ""}
+ family:="6";if ip.Unmap().Is4(){family="4"}
+ return host+"|family"+family+"|"+p
+}
 func alternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	original=original.Unmap()
@@ -39,14 +46,16 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	now:=time.Now()
 	a.mu.Lock()
 	if a.next==nil {a.next=make(map[string]time.Time);a.good=make(map[string]cachedAlternative)}
-	if cached:=a.good[key];now.Before(cached.until) {
+	cached:=a.good[key]
+ if !now.Before(cached.until) {cached=a.good[hostFamilyKey(host,address)]}
+ if now.Before(cached.until)&&cached.address!=address {
 		a.mu.Unlock()
 		attempt,done:=context.WithTimeout(ctx,2*time.Second)
 		c,e:=dial(attempt,"tcp",cached.address)
 		done()
 		if e==nil{return c,cached.address}
 		a.mu.Lock()
-		delete(a.good,key)
+		for k,v:=range a.good {if v.address==cached.address&&strings.HasPrefix(k,host+"|"){delete(a.good,k)}}
 		a.next[key]=now.Add(10*time.Second)
 		a.mu.Unlock()
 		return nil,""
@@ -86,12 +95,21 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
  if target=="" || target==original {return}
  key:=host+"|"+original
  a.mu.Lock();defer a.mu.Unlock()
- if _,ok:=a.next[key];ok {if a.good==nil{a.good=make(map[string]cachedAlternative)};a.good[key]=cachedAlternative{address:target,until:now.Add(30*time.Second)}}
+ family:=hostFamilyKey(host,original)
+ if family==""||family!=hostFamilyKey(host,target){return}
+ // An alternate confirmed through a previous exact-host DNS lookup may
+ // also be used for other addresses of that hostname and address family.
+ prior:=a.good[family]
+ if _,ok:=a.next[key];ok || prior.address==target&&now.Before(prior.until) {
+  if a.good==nil{a.good=make(map[string]cachedAlternative)}
+  if len(a.good)>=512 {for k:=range a.good{delete(a.good,k);break}}
+  candidate:=cachedAlternative{address:target,until:now.Add(30*time.Second)}
+  a.good[key]=candidate;a.good[family]=candidate
+ }
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
- key:=host+"|"+original
  a.mu.Lock();defer a.mu.Unlock()
- if a.good[key].address==target {delete(a.good,key)}
+ for k,v:=range a.good {if v.address==target&&strings.HasPrefix(k,host+"|"){delete(a.good,k)}}
 }
 
 func (a *httpsAlternatives) preferred(host,original string,now time.Time) string {
@@ -99,4 +117,10 @@ func (a *httpsAlternatives) preferred(host,original string,now time.Time) string
  candidate:=a.good[host+"|"+original]
  if now.Before(candidate.until){return candidate.address}
  return ""
+}
+
+func (a *httpsAlternatives) hasGood(now time.Time) bool {
+ a.mu.Lock();defer a.mu.Unlock()
+ for _,v:=range a.good {if now.Before(v.until){return true}}
+ return false
 }

@@ -16,7 +16,7 @@ import (
 var directDCs = map[string]route{
 	"149.154.175.50":{dc:1}, "149.154.175.52":{dc:1}, "149.154.175.53":{dc:1},
 	"149.154.167.41":{dc:2}, "149.154.167.50":{dc:2}, "149.154.167.51":{dc:2}, "95.161.76.100":{dc:2},
-	"149.154.167.222":{dc:2,media:true},
+	"149.154.167.222":{dc:2,media:true}, "149.154.162.123":{dc:2,media:true}, // tg-ws-proxy observed media endpoint
 	"149.154.175.100":{dc:3},
 	"149.154.167.91":{dc:4}, "149.154.167.92":{dc:4}, "149.154.166.120":{dc:4,media:true},
 	"149.154.171.5":{dc:5}, "91.108.56.130":{dc:5}, "91.108.56.191":{dc:5},
@@ -81,5 +81,5 @@ func UnknownTelegramDC(address string) bool {
  host,port,e:=net.SplitHostPort(address)
  if e!=nil||(port!="80"&&port!="443"&&port!="5222"){return false}
  ip,e:=netip.ParseAddr(host);if e!=nil{return false}
- return netip.MustParsePrefix("149.154.164.0/22").Contains(ip.Unmap())
+ return netip.MustParsePrefix("149.154.160.0/20").Contains(ip.Unmap())
 }

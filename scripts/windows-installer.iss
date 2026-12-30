@@ -112,3 +112,14 @@ begin
   Result := ((PageID = wpSelectDir) or (PageID = wpSelectTasks)) and
     not OptionsPage.Values[0];
 end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Value: String;
+begin
+  if CurUninstallStep = usUninstall then begin
+    if RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'lanNet', Value) then
+      if CompareText(Value, '"' + ExpandConstant('{app}\lanNet.exe') + '"') = 0 then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'lanNet');
+  end;
+end;

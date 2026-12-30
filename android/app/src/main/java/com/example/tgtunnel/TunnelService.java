@@ -28,7 +28,7 @@ public final class TunnelService extends VpnService {
     private volatile ParcelFileDescriptor tun;
     private volatile String mode="telegram";
     private int pending=0;
-    private volatile boolean destroyed = false, busy=false;
+    private volatile boolean destroyed = false, busy=false, explicitExit=false;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private String previous="";
     private final Runnable tick=new Runnable(){public void run(){if(destroyed)return;pollStatus();refresh();ui.postDelayed(this,750);}};
@@ -50,7 +50,7 @@ public final class TunnelService extends VpnService {
                 boolean tg=t!=null&&t.optBoolean("running");
                 String failure=vpnReady?Mobile.vpnHealth():"";String packets=vpnReady?Mobile.vpnPackets():"0 / 0";
                 ui.post(()->{
-                    if(destroyed)return;
+                    if(destroyed||stopping)return;
                     panelURL=address;statusJSON=json;tgReady=tg;packetCounts=packets;
                     if(!failure.isEmpty()&&vpnReady&&!transition){
                         startupError=failure;vpnReady=false;
@@ -107,11 +107,15 @@ public final class TunnelService extends VpnService {
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String action=intent==null?START:intent.getAction();
         final String requestedMode=getSharedPreferences("tunnel",MODE_PRIVATE).getString("mode","telegram");
-        if(EXIT.equals(action)){stopSelf();return START_NOT_STICKY;}
+        if(EXIT.equals(action)){
+            explicitExit=true;stopping=true;transition=true;busy=true;
+            stopSelf();return START_NOT_STICKY;
+        }
+        if(stopping)return START_NOT_STICKY;
         pending++;busy=true;transition=true;previous="";startupError="";
         startForeground(1,notification());
         worker.execute(()->{
-            if(destroyed)return;
+            if(destroyed||stopping)return;
             String target="";
             try{
                 String chosen=requestedMode;
@@ -125,7 +129,7 @@ public final class TunnelService extends VpnService {
                 mode=chosen;
                 if(select){if(RESTORE.equals(action)){
                     if(Mobile.wantGeneral(profile)&&VpnService.prepare(this)==null){
-                        try{Mobile.startProxyMode("general");if(tun==null)openVPN();}
+                        try{Mobile.startProxyMode("general");if(tun==null&&!stopping)openVPN();}
                         catch(Exception e){closeVPN();try{Mobile.stopProxyMode("general");}catch(Exception ignored){}startupError=e.getMessage();}
                     }
                     Mobile.restoreTelegram();
@@ -135,13 +139,13 @@ public final class TunnelService extends VpnService {
                 }else{
                     if("general".equals(target)&&VpnService.prepare(this)!=null)throw new IllegalStateException("Откройте приложение и разрешите VPN");
                     Mobile.startProxyMode(target);
-                    if("general".equals(target)&&tun==null)openVPN();
+                    if("general".equals(target)&&tun==null&&!stopping)openVPN();
                 }
             }catch(Exception e){
                 if("general".equals(target)){closeVPN();try{Mobile.stopProxyMode("general");}catch(Exception ignored){}}
                 startupError=e.getMessage()==null?"Ошибка запуска":e.getMessage();
             }
-            finally {ui.post(()->{if(!destroyed){pending=Math.max(0,pending-1);busy=pending>0;transition=busy;pollStatus();refresh();}});}
+            finally {ui.post(()->{if(!destroyed&&!stopping){pending=Math.max(0,pending-1);busy=pending>0;transition=busy;pollStatus();refresh();}});}
         });
         return START_NOT_STICKY;
     }
@@ -255,13 +259,21 @@ public final class TunnelService extends VpnService {
     private void closeVPN(){
         vpnReady=false;
         if(tun!=null){try{tun.close();}catch(Exception ignored){}tun=null;}
-        Mobile.stopVPN();
-        Mobile.setSocketProtector(null);
+        try{Mobile.stopVPN();}finally{Mobile.setSocketProtector(null);}
     }
     @Override public void onRevoke(){worker.execute(()->{try{closeVPN();Mobile.stopProxyMode("general");}catch(Exception e){startupError=e.getMessage();}ui.post(this::refresh);});}
     @Override public void onDestroy(){
         destroyed=true;stopping=true;ui.removeCallbacks(tick);
-        worker.execute(()->{try{closeVPN();Mobile.stop();}finally{stopping=false;transition=false;panelURL="";statusJSON="{}";tgReady=false;}});
+        worker.execute(()->{
+            String exitError="";
+            try{
+                try{closeVPN();}finally{if(explicitExit)Mobile.stopAll(new java.io.File(getFilesDir(),"proxy-modes.json").getAbsolutePath());else Mobile.stop();}
+            }catch(Exception e){exitError=e.getMessage()==null?"Ошибка остановки":e.getMessage();}
+            finally{
+                final String error=exitError;
+                ui.post(()->{panelURL="";statusJSON="{}";tgReady=false;vpnReady=false;packetCounts="0 / 0";startupError=error;transition=false;stopping=false;});
+            }
+        });
         stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
 }

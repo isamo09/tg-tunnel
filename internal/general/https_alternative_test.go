@@ -27,3 +27,15 @@ func TestAlternativeRequiresTLSResponse(t *testing.T) {
  a.invalidate("example.org","192.0.2.1:443","192.0.2.2:443")
  if _,ok:=a.good[key];ok {t.Fatal("failed TLS candidate retained")}
 }
+
+func TestConfirmedAlternateSharedOnlyWithSameHostAndFamily(t *testing.T) {
+ var a httpsAlternatives
+ now:=time.Now()
+ host:="example.org";original:="192.0.2.1:443";target:="192.0.2.2:443"
+ a.next=map[string]time.Time{host+"|"+original:now}
+ a.confirm(host,original,target,now)
+ if a.preferred(host,"192.0.2.3:443",now)!=target {t.Fatal("confirmed host alternative missing")}
+ if a.preferred("other.example","192.0.2.3:443",now)!=""||a.preferred(host,"[2001:db8::1]:443",now)!=""||a.preferred(host,"192.0.2.3:80",now)!="" {t.Fatal("alternative crossed host/family/port")}
+ a.invalidate(host,"192.0.2.3:443",target)
+ if a.preferred(host,"192.0.2.4:443",now)!="" {t.Fatal("failed host alternative retained")}
+}

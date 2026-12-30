@@ -139,17 +139,31 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
  if network=="tcp" {var allowed bool;allowed,releaseProbe=r.dialBackoff.begin(address,time.Now());blocked=!allowed}
  defer func(){releaseProbe()}()
 	var remote net.Conn
-	var e error
-	if !blocked {
+ var e error
+ var failedHost string
+ recovered:=false
+ effectiveAddress:=address
+ if network=="tcp" && port=="443" && r.ctx.Err()==nil && r.httpsAlternative.hasGood(time.Now()) {
+  // Look only at already-buffered data, or wait briefly for a client-first
+  // hello. A confirmed per-name alternative avoids the original TCP timeout.
+  failedHost=failedDialNameBuffered(c,b)
+  if failedHost!=""&&(force||rules.Matches(failedHost)){
+   if target:=r.httpsAlternative.preferred(failedHost,address,time.Now());target!=""{
+    ctx,cancel:=context.WithTimeout(r.ctx,2*time.Second)
+    remote,e=dial(ctx,"tcp",target);cancel()
+    if e==nil&&remote!=nil{recovered=true;blocked=false;effectiveAddress=target;p.httpsRecovered.Add(1)}else{
+     if remote!=nil{remote.Close()};remote=nil;e=nil;r.httpsAlternative.invalidate(failedHost,address,target)
+    }
+   }
+  }
+ }
+ if !blocked && !recovered {
 		ctx,cancel:=context.WithTimeout(r.ctx,8*time.Second)
 		remote,e=dial(ctx,network,address)
 		cancel()
 	}
-	var failedHost string
-	recovered:=false
-	effectiveAddress:=address
 	if network=="tcp" && port=="443" && (blocked||e!=nil) && r.ctx.Err()==nil {
-		failedHost=failedDialNameBuffered(c,b)
+		if failedHost==""{failedHost=failedDialNameBuffered(c,b)}
 		if failedHost!="" && (force||rules.Matches(failedHost)) {
 			if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
 				// A fresh TCP connection only; ClientHello is still buffered.

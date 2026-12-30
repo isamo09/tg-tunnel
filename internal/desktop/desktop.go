@@ -70,7 +70,7 @@ func New(hide, exit func()) (*App, error) {
 	if e := m.RestoreTelegram(); e != nil {
 		restoreErr = e
 	}
-	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, SystemVPN: a.SetSystemVPN, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
+	ui, e := panel.NewModes(m, 0, &panel.DesktopControls{State: a.State, Autostart: setStartup, SystemVPN: a.SetSystemVPN, Preferences: a.Preferences, Debug: a.SetDebug, Resize: a.SaveWindowSize, Install: a.Install, Open: Open, NetworkSettings: NetworkSettings, Hide: hide, Exit: exit})
 	if e != nil {
 		cancel()
 		m.Stop()
@@ -97,7 +97,7 @@ func (a *App) State() panel.DesktopState {
 		vpnError = s.Error()
 		rx, tx = s.Packets()
 	}
-	return panel.DesktopState{VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, VPNPackets: fmt.Sprintf("%d / %d", rx, tx), Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+	return panel.DesktopState{Autostart: startupEnabled(), VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, VPNPackets: fmt.Sprintf("%d / %d", rx, tx), Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
 }
 func (a *App) startVPN() error {
 	s, e := systemvpn.Start(a.Modes.General)

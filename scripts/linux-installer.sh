@@ -165,6 +165,8 @@ fi
 desktop=$(command -v xdg-user-dir >/dev/null && xdg-user-dir DESKTOP || printf '%s/Desktop' "$HOME")
 if [[ -f "$desktop/lanNet.desktop" && ! -L "$desktop/lanNet.desktop" ]] && grep -Fxq "Exec=\"$prefix/lanNet\"" "$desktop/lanNet.desktop"; then rm -f -- "$desktop/lanNet.desktop"; fi
 if [[ -f "$registry" && ! -L "$registry" ]] && [[ "$(cat "$registry")" == "$prefix" ]]; then rm -f -- "$registry"; fi
+autostart="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/lannet.desktop"
+if [[ -f "$autostart" && ! -L "$autostart" ]] && grep -Fxq "Exec=\"$prefix/lanNet\"" "$autostart"; then rm -f -- "$autostart"; fi
 rm -f -- "$prefix/.vpn-authorized" "$prefix/tun-admin.sh" "$prefix/lanNet" "$apps/lannet.desktop" "$apps/lannet-uninstall.desktop" "$icon" "$prefix/uninstall.sh"
 rmdir -- "$prefix" 2>/dev/null || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$apps" || true

@@ -241,7 +241,7 @@ func (a *autoRoutes) claimProbe(host string, now time.Time) uint64 {
 	if active >= 12 { return 0 }
 	a.probeSeq++
 	h.probeToken = a.probeSeq
-	h.probeUntil = now.Add(20*time.Second)
+	h.probeUntil = now.Add(25*time.Second)
 	a.hosts[host] = h
 	return h.probeToken
 }

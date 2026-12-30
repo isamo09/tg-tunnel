@@ -66,3 +66,13 @@ func TestGeneralModeLifecycle(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestExplicitExitStopsBothAndDisablesRestore(t *testing.T) {
+ defer Stop()
+ path:=filepath.Join(t.TempDir(),"profile.json")
+ if _,e:=StartMode(0,0,"",false,"telegram",path);e!=nil{t.Fatal(e)}
+ if e:=StartProxyMode("general");e!=nil{t.Fatal(e)}
+ if !WantTelegram(path)||!WantGeneral(path){t.Fatal("restore intent not saved")}
+ if e:=StopAll(path);e!=nil{t.Fatal(e)}
+ if PanelAddress()!=""||Running()||WantTelegram(path)||WantGeneral(path){t.Fatal("exit left service or restore intent enabled")}
+}

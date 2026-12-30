@@ -96,6 +96,10 @@ func (a *selector) sticky(r route, s strategy, now time.Time) bool {
 	return (a.mode != "" && a.mode != "auto") || (a.preferred[routeScope(r)] == s.name && !now.Before(a.samples[key(r, s)].retry))
 }
 func (a *selector) observe(r route, s strategy, now time.Time, latency time.Duration, rate float64, failed bool) {
+ a.observeSince(r,s,now,time.Time{},latency,rate,failed)
+}
+func (a *selector) observeSince(r route,s strategy,now,started time.Time,latency time.Duration,rate float64,failed bool){
+
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.samples == nil {
@@ -104,8 +108,10 @@ func (a *selector) observe(r route, s strategy, now time.Time, latency time.Dura
 	r = routeScope(r)
 	k := key(r, s)
 	v := a.samples[k]
-	v.attempts++
-	v.last = now
+	// An older live session must not erase a newer route failure/cooldown.
+ if !failed && !started.IsZero() && started.Before(v.last) && now.Before(v.retry) {return}
+ v.attempts++
+ v.last = now
 	if failed {
 		v.failures++
 		n := v.failures
@@ -268,7 +274,7 @@ func (w *trackedWire) recv() ([]byte, error) {
 		if w.first.IsZero() {
 			w.first = now
 			if !w.finished {
-				w.a.observe(w.r, w.s, now, w.first.Sub(w.since), 0, false)
+				w.a.observeSince(w.r,w.s,now,w.since,w.first.Sub(w.since),0,false)
 			}
 			w.lastReport = now
 		}
@@ -276,7 +282,7 @@ func (w *trackedWire) recv() ([]byte, error) {
 		w.n += int64(len(b))
 		if !w.finished && now.Sub(w.lastReport) >= time.Second && w.n-w.reportBytes >= 64*1024 {
 			rate := float64(w.n-w.reportBytes) / now.Sub(w.lastReport).Seconds()
-			w.a.observe(w.r, w.s, now, w.first.Sub(w.since), rate, false)
+			w.a.observeSince(w.r,w.s,now,w.since,w.first.Sub(w.since),rate,false)
 			w.a.mu.Lock()
 			if w.a.last == w.s.name {
 				w.a.rate = rate
@@ -330,7 +336,7 @@ func (w *trackedWire) finishWithInterrupt(upstreamFailure,abnormal bool) {
 	}
 	w.finished = true
 
-	if upstreamFailure && w.first.IsZero() || abnormal && !w.first.IsZero() && time.Since(w.first)<20*time.Second && w.n<64*1024 {
+	if upstreamFailure && w.first.IsZero() || abnormal && !w.first.IsZero() && time.Since(w.first)<90*time.Second && w.n<1024*1024 {
 		w.a.observe(w.r, w.s, time.Now(), 0, 0, true)
 		return
 	}
@@ -341,7 +347,7 @@ func (w *trackedWire) finishWithInterrupt(upstreamFailure,abnormal bool) {
 			rate = float64(w.n) / w.last.Sub(w.first).Seconds()
 		}
 		latency := w.first.Sub(w.since)
-		w.a.observe(w.r, w.s, time.Now(), latency, rate, false)
+		w.a.observeSince(w.r,w.s,time.Now(),w.since,latency,rate,false)
 		w.a.mu.Lock()
 		if w.a.last == w.s.name {
 			if rate > 0 {

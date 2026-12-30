@@ -37,7 +37,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 		n,err=io.ReadFull(c,first[:])
 		return first[:n],err,time.Since(began)
 	}
-	prefix,err,latency:=attempt(remote,choice,3*time.Second)
+	prefix,err,latency:=attempt(remote,choice,5*time.Second)
 	if len(prefix)>0 {
 		failed=prefix[0]!=22 && prefix[0]!=23
 		p.routes.report(host,choice,prefix[0]==22||prefix[0]==23,time.Now())
@@ -70,7 +70,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 	p.tlsRetries.Add(1)
 	next:=p.routes.pick(host)
  if next==choice {next=nextTechnique(choice)}
-	prefix,err,latency=attempt(remote,next,5*time.Second)
+	prefix,err,latency=attempt(remote,next,7*time.Second)
 	if len(prefix)>0 {
 		if prefix[0]==22||prefix[0]==23 {
 			p.routes.confirmedFallback(host,choice,next,latency)
