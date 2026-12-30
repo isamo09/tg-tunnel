@@ -115,7 +115,8 @@ func (a *httpsAlternatives) invalidate(host,original,target string) {
 func (a *httpsAlternatives) preferred(host,original string,now time.Time) string {
  a.mu.Lock();defer a.mu.Unlock()
  candidate:=a.good[host+"|"+original]
- if now.Before(candidate.until){return candidate.address}
+ if !now.Before(candidate.until){candidate=a.good[hostFamilyKey(host,original)]}
+ if now.Before(candidate.until)&&candidate.address!=original{return candidate.address}
  return ""
 }
 
