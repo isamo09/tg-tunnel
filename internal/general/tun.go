@@ -181,11 +181,11 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					p.lastTCPTimeout.Store(&msg)
 				}
 			}
-			if port == "53" || port == "853" {
-    if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
+			if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
      r.dialBackoff.refused(address,time.Now())
      if port=="853" {err=fmt.Errorf("%w; DNS-over-TLS endpoint refused connection (encrypted DNS is not downgraded)",err)}
     }
+    if port == "53" || port == "853" {
     p.recordDNSError(err)
 			} else {
 				p.recordError(err)

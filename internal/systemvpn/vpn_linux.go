@@ -4,6 +4,7 @@ package systemvpn
 
 import (
 	"fmt"
+ "errors"
 	"net"
 	"os"
 	"strings"
@@ -46,6 +47,7 @@ func newDevice() (tunnel.Device, string, error) {
 	}
 	req.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI | unix.IFF_TUN_EXCL)
 	if e = unix.IoctlIfreq(fd, unix.TUNSETIFF, req); e != nil {
+		if errors.Is(e,unix.EPERM) || errors.Is(e,unix.EACCES) { return elevatedDevice(name) }
 		return nil, "", e
 	}
 	d, e := tunnel.NewFD(fd)

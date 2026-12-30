@@ -40,3 +40,4 @@ for path in root.iter('{http://www.w3.org/2000/svg}path'):
 out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
 image.resize((256,256),Image.Resampling.LANCZOS).save(out/'icon.png')
 image.save(out/'icon.icns')
+image.save(out/'icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])

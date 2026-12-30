@@ -210,7 +210,9 @@ func Start(p *general.Proxy) (*Session, error) {
 		dev.Close()
 		return nil, fmt.Errorf("TUN conflicts with underlying interface")
 	}
-	routes, e := configure(name, physical.v6 != nil)
+	var routes []route
+ privileged, elevated := dev.(interface{ configure(bool) error })
+ if !elevated { routes, e = configure(name, physical.v6 != nil) }
 	if e != nil {
 		dev.Close()
 		return nil, e
@@ -225,6 +227,9 @@ func Start(p *general.Proxy) (*Session, error) {
 		return nil, e
 	}
 	s := &Session{core: core,binding:binding,proxy:p}
+ if elevated {
+  if e=privileged.configure(physical.v6!=nil);e!=nil {core.CloseWithin(2*time.Second);cleanupBinding();return nil,e}
+ }
 	for _, r := range routes {
 		if _, e = r.add.run(); e != nil {
 			s.remove()

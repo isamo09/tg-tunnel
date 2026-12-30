@@ -25,7 +25,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.3-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.3]') && 'v1.0.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.4-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -269,10 +269,79 @@ jobs:
           codesign --verify --deep --strict "package/lanNet.app"
           cp LICENSE README.md package/
           (cd package && zip -yr ../release-files/tg-tunnel-desktop-darwin-universal.zip .)
+          pkgbuild --component package/lanNet.app --install-location /Applications --version "${short#v}" release-files/tg-tunnel-setup-macos-universal.pkg
+          pkgutil --payload-files release-files/tg-tunnel-setup-macos-universal.pkg | grep 'lanNet.app'
+          mkdir -p dmg
+          cp -R package/lanNet.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname lanNet -srcfolder dmg -format UDZO release-files/tg-tunnel-setup-macos-universal.dmg
       - uses: actions/upload-artifact@v4
         id: mac_upload
         with:
           name: tg-tunnel-desktop-macos
+          path: release-files/*
+          if-no-files-found: error
+
+  windows-installer:
+    needs: desktop
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tg-tunnel-windows-*
+          merge-multiple: true
+          path: payload
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - shell: pwsh
+        run: |
+          python -m pip install Pillow==11.3.0
+          python scripts/desktop-icon.py icons
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y }
+          if (!(Test-Path $iscc)) { throw "Inno Setup not found" }
+          New-Item -ItemType Directory -Force release-files | Out-Null
+          & $iscc "/DVersion=$($env:TG_VERSION.TrimStart('v'))" scripts/windows-installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path release-files/tg-tunnel-setup-windows-universal.exe)) { throw "Installer missing" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-windows-installer
+          path: release-files/*
+          if-no-files-found: error
+
+  linux-installer:
+    needs: linux-gui
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tg-tunnel-desktop-linux-*
+          merge-multiple: true
+          path: binaries
+      - shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p payload release-files
+          cp binaries/tg-tunnel-desktop-linux-amd64 payload/amd64
+          cp binaries/tg-tunnel-desktop-linux-arm64 payload/arm64
+          unzip -p binaries/tg-tunnel-desktop-linux-amd64.zip icon.png > payload/icon.png
+          tar -czf payload.tar.gz -C payload .
+          cat scripts/linux-installer.sh payload.tar.gz > release-files/tg-tunnel-setup-linux-universal.run
+          chmod +x release-files/*.run
+          testhome=$(mktemp -d)
+          HOME="$testhome" XDG_DATA_HOME="$testhome/share" bash release-files/tg-tunnel-setup-linux-universal.run --yes --prefix "$testhome/Custom Folder"
+          test -x "$testhome/Custom Folder/lanNet"
+          test -f "$testhome/share/applications/lannet.desktop"
+          bash "$testhome/Custom Folder/uninstall.sh" --yes
+          test ! -e "$testhome/Custom Folder/lanNet"
+          test ! -e "$testhome/share/applications/lannet.desktop"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tg-tunnel-linux-installer
           path: release-files/*
           if-no-files-found: error
 
@@ -454,8 +523,8 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: always() && needs.desktop.result == 'success' && needs.linux-gui.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
-    needs: [desktop, linux-gui, android, macos]
+    if: always() && needs.desktop.result == 'success' && needs.linux-gui.result == 'success' && needs.android.result == 'success' && needs.macos.result == 'success' && needs.windows-installer.result == 'success' && needs.linux-installer.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
+    needs: [desktop, linux-gui, android, macos, windows-installer, linux-installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -479,8 +548,11 @@ jobs:
           # Never publish temporary debug APKs from CI test artifacts.
           rm -f release/app-debug.apk release/tg-tunnel-ios-library.zip
           if [[ "$tag" != *-* ]]; then test -f release/tg-tunnel-android.apk; test -f release/tg-tunnel-desktop-darwin-universal.zip; fi
-          (cd release && for f in tg-tunnel-*; do cp "$f" "lanNet-${f#tg-tunnel-}"; done; sha256sum tg-tunnel-* lanNet-* > SHA256SUMS.txt)
-          printf 'Real Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
+          (cd release && for f in tg-tunnel-*darwin*; do cp "$f" "${f/darwin/macos}"; done; for f in tg-tunnel-*; do cp "$f" "lanNet-${f#tg-tunnel-}"; done; sha256sum tg-tunnel-* lanNet-* > SHA256SUMS.txt)
+          test -f release/tg-tunnel-setup-windows-universal.exe
+          test -f release/tg-tunnel-setup-linux-universal.run
+          test -f release/tg-tunnel-setup-macos-universal.pkg
+          printf 'Installers: Windows x64/ARM64, Linux x64/ARM64 and macOS universal (unsigned/not notarized).\n\nReal Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if [[ -f release/tg-tunnel-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/tg-tunnel-android-verification.txt >> notes.md; fi
           release_flags=(--prerelease)
           if [[ "$tag" != *-* ]]; then release_flags=(--latest); fi

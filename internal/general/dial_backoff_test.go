@@ -45,3 +45,18 @@ func TestRefusedDNSBackoff(t *testing.T){
  b.success(addr)
  if b.blocked(addr,now){t.Fatal("successful connection did not clear backoff")}
 }
+
+func TestRefusedOtherPortBackoff(t *testing.T) {
+ var b endpointBackoff
+ now:=time.Now(); address:="192.0.2.1:553"
+ b.refused(address,now)
+ for i:=1;i<100;i++ {
+  if ok,_:=b.begin(address,now.Add(time.Duration(i)*40*time.Millisecond));ok {t.Fatal("refusal storm not delayed")}
+ }
+ if ok,_:=b.begin("192.0.2.1:443",now);!ok {t.Fatal("unrelated port blocked")}
+ ok,done:=b.begin(address,now.Add(5*time.Second));if !ok{t.Fatal("retry blocked")}
+ b.refused(address,now.Add(5*time.Second));done()
+ if !b.blocked(address,now.Add(14*time.Second)){t.Fatal("repeated refusal did not increase delay")}
+ b.success(address)
+ if b.blocked(address,now.Add(14*time.Second)){t.Fatal("success did not reset")}
+}

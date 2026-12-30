@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+ "strings"
 	"sync"
 	"time"
 
@@ -104,7 +105,7 @@ func (a *App) startVPN() error {
 	if e != nil {
 		a.vpnStartError = e.Error()
 		a.vpnMu.Unlock()
-		return e
+		return a.requestVPNPrivileges(e)
 	}
 	a.vpn = s
 	a.vpnStartError = ""
@@ -300,6 +301,7 @@ func Open(url string) error {
 	case "darwin":
 		cmd = exec.Command("open", url)
 	default:
+        if strings.HasPrefix(url, "tg://") { return openTelegramLinux(url) }
 		cmd = exec.Command("xdg-open", url)
 	}
 	procutil.HideConsole(cmd)
@@ -333,4 +335,30 @@ func NetworkSettings() error {
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// The Telegram protocol must be handed to the native client, not the WebView.
+func openTelegramLinux(url string) error {
+ for _, opener := range [][]string{{"gio","open",url},{"xdg-open",url}} {
+  if _, err := exec.LookPath(opener[0]); err != nil { continue }
+  ctx,cancel:=context.WithTimeout(context.Background(),4*time.Second)
+  err:=exec.CommandContext(ctx,opener[0],opener[1:]...).Run()
+  cancel()
+  if err==nil {return nil}
+ }
+ for _, launcher:=range []string{"telegram-desktop","Telegram"} {
+  if path,err:=exec.LookPath(launcher);err==nil {
+   cmd:=exec.Command(path,"--",url)
+   if err=cmd.Start();err==nil {go cmd.Wait();return nil}
+  }
+ }
+ if path,err:=exec.LookPath("flatpak");err==nil {
+  ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second)
+  err=exec.CommandContext(ctx,path,"info","org.telegram.desktop").Run();cancel()
+  if err==nil {
+   cmd:=exec.Command(path,"run","org.telegram.desktop","--",url)
+   if err=cmd.Start();err==nil {go cmd.Wait();return nil}
+  }
+ }
+ return fmt.Errorf("Не удалось открыть Telegram. Установите Telegram Desktop или скопируйте ссылку в клиент.")
 }

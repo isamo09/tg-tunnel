@@ -12,7 +12,8 @@ cat > "$shortcut" <<DESKTOP
 Type=Application
 Name=lanNet
 Exec="$bin"
-Icon=$icon
+Icon=tg-tunnel
+StartupWMClass=lanNet
 Terminal=false
 Categories=Network;
 DESKTOP

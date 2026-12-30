@@ -38,14 +38,16 @@
 
 | Платформа | Файл |
 |---|---|
-| Windows x64/ARM64 | tg-tunnel-windows-amd64.exe / tg-tunnel-windows-arm64.exe |
-| Linux x64/ARM64 GUI | tg-tunnel-desktop-linux-*.zip |
-| macOS Intel/Apple Silicon | tg-tunnel-desktop-darwin-universal.zip или отдельные amd64/arm64 ZIP |
+| Windows x64/ARM64 | **lanNet-setup-windows-universal.exe** или отдельные переносимые EXE |
+| Linux x64/ARM64 GUI | **lanNet-setup-linux-universal.run** или отдельные ZIP |
+| macOS Intel/Apple Silicon | **lanNet-setup-macos-universal.pkg** или DMG / lanNet-desktop-macos-universal.zip |
 | Android | tg-tunnel-android.apk (совместимое имя tg-tunnel-debug.apk) |
 | Linux/Windows server | tg-tunnel-server-linux-* / tg-tunnel-server-windows-*.exe |
 | iOS | tg-tunnel-ios-library.zip (XCFramework, не приложение) |
 
-Windows требует Microsoft Edge WebView2 Runtime; Linux GUI — GTK 3 и WebKitGTK 4.1. macOS .app подписан ad-hoc, не нотарифицирован.
+Windows требует Microsoft Edge WebView2 Runtime; Linux GUI — GTK 3 и WebKitGTK 4.1. macOS .app подписан ad-hoc, не нотарифицирован. Старые имена darwin остаются для совместимости обновлений.
+
+Установка и удаление, выбор папки, запрос прав, зависимости: [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Обновления
 

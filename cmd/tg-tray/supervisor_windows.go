@@ -37,7 +37,7 @@ func supervise() bool {
 		if e == syscall.Errno(183) {
 			call(kernel, "CloseHandle", h)
 			h = 0
-			for i := 0; i < 8; i++ {
+			for i := 0; i < 40; i++ {
 				time.Sleep(250 * time.Millisecond)
 				hh, _, err := kernel.NewProc("CreateMutexW").Call(0, 0, ptr(name))
 				if hh != 0 && err != syscall.Errno(183) {

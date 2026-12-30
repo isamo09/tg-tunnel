@@ -15,6 +15,7 @@ func main() {
 		return
 	}
 	runtime.LockOSThread()
+	prepareDesktopIcon()
 	w := webview.New(false)
 	if w == nil || w.Window() == nil {
 		log.Fatal("native WebView unavailable")
@@ -26,6 +27,7 @@ func main() {
 	}
 	defer a.Close()
 	w.SetTitle("lanNet")
+	applyDesktopIcon(w.Window())
 	width, height := a.WindowSize()
 	w.SetSize(width, height, webview.HintNone)
 	w.SetSize(350, 480, webview.HintMin)

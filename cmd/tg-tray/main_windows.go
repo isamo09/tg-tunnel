@@ -339,6 +339,7 @@ func main() {
 	view.Resize()
 	view.Navigate(a.Panel.URL)
 	a.StartChecks()
+ for _,arg:=range os.Args {if arg=="--start-vpn-elevated" {go func(){_ = a.Modes.StartMode("general")}();break}}
 	var m msg
 	for {
 		r := call(user, "GetMessageW", ptr(&m), 0, 0, 0)

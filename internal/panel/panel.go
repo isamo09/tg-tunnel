@@ -22,6 +22,9 @@ import (
 //go:embed web/*
 var assets embed.FS
 
+// IconSVG returns the canonical application icon for native desktop windows.
+func IconSVG() []byte { b, _ := assets.ReadFile("web/icon.svg"); return b }
+
 type Panel struct {
 	server *http.Server
 	URL    string
