@@ -92,3 +92,13 @@ func TestTransparentPassesHTTPSAndUnknownDC(t *testing.T){
 	if _,e=io.ReadFull(r,got);e!=nil||!bytes.Equal(h,got){t.Fatalf("HTTPS data lost %x %v",got,e)}
 	if r,ok:=directRoute("[2001:67c:4e8:f004::b]:5222");!ok||r.dc!=4||!r.media{t.Fatal("IPv6 route incorrect")}
 }
+
+func TestDirectDC2Bootstrap(t *testing.T) {
+ for _,ip:=range []string{"149.154.167.41","149.154.167.50","149.154.167.51"} {
+  for _,port:=range []string{"80","443","5222"} {
+   addr:=net.JoinHostPort(ip,port)
+   if r,ok:=directRoute(addr);!ok||r.dc!=2||r.media||UnknownTelegramDC(addr){t.Fatalf("invalid DC2 route %s",addr)}
+  }
+ }
+ if _,ok:=directRoute("149.154.167.99:443");ok{t.Fatal("unverified HTTPS address mapped to DC")}
+}

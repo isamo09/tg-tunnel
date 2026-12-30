@@ -176,7 +176,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 						if failedHost!="" {err=fmt.Errorf("%s: %w",failedHost,err)}
 					}
 					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
-     if (contains(rules.Groups,"Telegram")||force) && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
+     if (contains(rules.Groups,"Telegram")||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
 					msg:=err.Error()
 					p.lastTCPTimeout.Store(&msg)
 				}

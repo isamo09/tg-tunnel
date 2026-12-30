@@ -41,3 +41,15 @@ out=Path(sys.argv[1]);out.mkdir(parents=True,exist_ok=True)
 image.resize((256,256),Image.Resampling.LANCZOS).save(out/'icon.png')
 image.save(out/'icon.icns')
 image.save(out/'icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
+
+# Branded native Windows wizard artwork, not a screenshot of the application.
+for name, dimensions, logo_size in [('wizard.bmp',(164,314),116),('wizard-small.bmp',(55,58),46)]:
+    w,h=dimensions
+    canvas=Image.new('RGB',dimensions)
+    d=ImageDraw.Draw(canvas)
+    for y in range(h):
+        f=y/max(1,h-1)
+        d.line((0,y,w,y),fill=(int(15+21*f),int(18+9*f),int(27+28*f)))
+    logo=image.resize((logo_size,logo_size),Image.Resampling.LANCZOS)
+    canvas.paste(logo,((w-logo_size)//2,(h-logo_size)//2),logo)
+    canvas.save(out/name)

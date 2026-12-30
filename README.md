@@ -60,3 +60,10 @@ Windows требует Microsoft Edge WebView2 Runtime; Linux GUI — GTK 3 и W
 ## Источники и проверка
 
 Независимый экспериментальный порт открытого проекта [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) (MIT). Лицензии зависимостей — в [licenses](licenses/). Сборка и тесты не подтверждают работу на конкретной сети или физическом устройстве. Статус конкретного релиза проверяйте в [Actions](https://github.com/isamo09/tg-tunnel/actions).
+
+### Установка и удаление (v1.0.5+)
+
+- Windows: `lanNet-setup-windows-universal.exe`, дополнительные настройки каталога и ярлыков в мастере; кнопка удаления активна при обнаружении предыдущей установки.
+- Linux: `lanNet-setup-linux-universal.run`, GTK3-мастер с установкой, обновлением и удалением. В дополнительных настройках можно выбрать каталог, ярлык и разрешение локального VPN. Само приложение не запускается от root. Если GTK недоступен, используются системные диалоги или терминал.
+- Linux без GUI: `bash lanNet-setup-linux-universal.run --yes --prefix "$HOME/.local/share/lanNet"`; для обновления на месте достаточно `--yes`, для удаления — `--yes --uninstall`. Каталог можно поменять после удаления старой установки, настройки останутся.
+- macOS: системный универсальный PKG (Intel/Apple Silicon), приложение удаляется из Applications.

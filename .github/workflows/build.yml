@@ -25,7 +25,7 @@ concurrency:
 permissions:
   contents: read
 env:
-  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.4]') && 'v1.0.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.3]') && 'v1.0.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.5-build.{0}', github.run_number) }}
+  TG_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.version || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.5]') && 'v1.0.5') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.4]') && 'v1.0.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.3]') && 'v1.0.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.2]') && 'v1.0.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.1]') && 'v1.0.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v1.0.0]') && 'v1.0.0') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.4]') && 'v0.7.4') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.3]') && 'v0.7.3') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.2]') && 'v0.7.2') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.1]') && 'v0.7.1') || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.7.0]') && 'v0.7.0') || format('v1.0.6-build.{0}', github.run_number) }}
   TG_VERSION_CODE: ${{ github.run_number }}
 
 jobs:
@@ -197,6 +197,7 @@ jobs:
           python -m pip install Pillow==11.3.0
           python scripts/desktop-icon.py icons
           cp icons/icon.png package/
+          cc -Wall -Wextra scripts/linux-installer-ui.c -o package/installer-ui $(pkg-config --cflags --libs gtk+-3.0)
           cp scripts/install-linux-gui.sh package/install-linux.sh
           cp LICENSE README.md package/
           (cd package && zip -qr "../release-files/$name.zip" .)
@@ -328,6 +329,9 @@ jobs:
           mkdir -p payload release-files
           cp binaries/tg-tunnel-desktop-linux-amd64 payload/amd64
           cp binaries/tg-tunnel-desktop-linux-arm64 payload/arm64
+          unzip -p binaries/tg-tunnel-desktop-linux-amd64.zip installer-ui > payload/ui-amd64
+          unzip -p binaries/tg-tunnel-desktop-linux-arm64.zip installer-ui > payload/ui-arm64
+          chmod +x payload/ui-*
           unzip -p binaries/tg-tunnel-desktop-linux-amd64.zip icon.png > payload/icon.png
           cp scripts/linux-tun-admin.sh payload/tun-admin.sh
           cp internal/systemvpn/lannet-tun-helper.sh payload/tun-helper.sh
@@ -338,7 +342,11 @@ jobs:
           HOME="$testhome" XDG_DATA_HOME="$testhome/share" bash release-files/tg-tunnel-setup-linux-universal.run --yes --prefix "$testhome/Custom Folder"
           test -x "$testhome/Custom Folder/lanNet"
           test -f "$testhome/share/applications/lannet.desktop"
-          bash "$testhome/Custom Folder/uninstall.sh" --yes
+          HOME="$testhome" XDG_DATA_HOME="$testhome/share" bash release-files/tg-tunnel-setup-linux-universal.run --yes
+          test -x "$testhome/Custom Folder/lanNet"
+          test "$(cat "$testhome/share/lanNet-install-location")" = "$testhome/Custom Folder"
+          HOME="$testhome" XDG_DATA_HOME="$testhome/share" bash release-files/tg-tunnel-setup-linux-universal.run --yes --uninstall
+          test ! -e "$testhome/share/lanNet-install-location"
           test ! -e "$testhome/Custom Folder/lanNet"
           test ! -e "$testhome/share/applications/lannet.desktop"
       - uses: actions/upload-artifact@v4
