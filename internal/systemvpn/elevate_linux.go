@@ -33,6 +33,8 @@ ip tuntap add dev "$name" mode tun user "$uid"
 cleanup() { ip tuntap del dev "$name" mode tun >/dev/null 2>&1 || :; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+ip addr add 10.231.0.2/30 dev "$name"
+ip link set dev "$name" mtu 1500 up
 printf 'ready\n'
 IFS= read -r mode
 case "$mode" in v4|v6) ;; *) exit 2;; esac
@@ -42,8 +44,6 @@ done
 if [ "$mode" = v6 ]; then
   for route in ::/1 8000::/1; do test -z "$(ip -6 route show exact "$route")"; done
 fi
-ip addr add 10.231.0.2/30 dev "$name"
-ip link set dev "$name" mtu 1500 up
 if [ "$mode" = v6 ]; then ip -6 addr add fd82:7467:7475::2/64 dev "$name"; fi
 for route in 0.0.0.0/1 128.0.0.0/1; do ip -4 route add "$route" dev "$name"; done
 if [ "$mode" = v6 ]; then
