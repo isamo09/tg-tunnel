@@ -173,7 +173,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
  var failedHost string
  recovered:=false
  effectiveAddress:=address
- if network=="tcp" && port=="443" && r.ctx.Err()==nil && r.httpsAlternative.hasHistory(time.Now()) {
+ if network=="tcp" && port=="443" && r.ctx.Err()==nil && (core.UnknownTelegramDC(address) || r.httpsAlternative.hasHistory(time.Now())) {
   // Look only at already-buffered data, or wait briefly for a client-first
   // hello. A confirmed per-name alternative avoids the original TCP timeout.
   failedHost=failedDialNameBuffered(c,b)
@@ -196,7 +196,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
   }
  }
  if !blocked && !recovered {
-		ctx,cancel:=context.WithTimeout(r.ctx,8*time.Second)
+		budget:=8*time.Second
+        if failedHost=="t.me" && (force||rules.Matches(failedHost)) {budget=2500*time.Millisecond}
+        ctx,cancel:=context.WithTimeout(r.ctx,budget)
 		remote,e=dial(ctx,network,address)
 		cancel()
 	}
@@ -205,6 +207,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		if failedHost!="" && (force||rules.Matches(failedHost)) {
 			if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
 				// A fresh TCP connection only; ClientHello is still buffered.
+                if failedHost=="t.me" {r.httpsAlternative.invalidate(failedHost,address,address)}
 				if e!=nil {var ne net.Error;if errors.As(e,&ne)&&ne.Timeout(){p.tcpDialTimeouts.Add(1);r.dialBackoff.timeout(address,time.Now())}}
 				remote=alt;e=nil;blocked=false;recovered=true;effectiveAddress=target;p.httpsRecovered.Add(1)
 			}
@@ -227,6 +230,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					if port=="443" {
 						if failedHost!="" {
        err=fmt.Errorf("%s: %w",failedHost,err)
+       if failedHost=="t.me" && (force||rules.Matches(failedHost)) {
+        err=fmt.Errorf("%w; нет доступного резервного HTTPS-адреса с проверенным сертификатом t.me",err)
+       }
        // Remember TCP failures too, so the next connection can look up
        // a verified alternative before waiting another eight seconds.
        if boundServiceName(failedHost)&&(force||rules.Matches(failedHost)) {

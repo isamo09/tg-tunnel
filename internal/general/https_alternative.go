@@ -14,6 +14,7 @@ import (
 // exact selected TLS SNI. No external DNS service, hostname change, TLS
 // termination or payload replay. Rate limit DNS/dials per failed endpoint.
 type httpsAlternatives struct {
+ web telegramWeb
 	mu sync.Mutex
 	next map[string]time.Time
 	good map[string]cachedAlternative
@@ -95,7 +96,8 @@ func (a *httpsAlternatives) takeSpare(host,original,failed string,now time.Time)
 }
 
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
-	dest,port,e:=net.SplitHostPort(address)
+	if host=="t.me" {return a.web.connect(ctx,dial,address)}
+ dest,port,e:=net.SplitHostPort(address)
 	if e!=nil{return nil,""}
 	original,e:=netip.ParseAddr(dest)
 	if e!=nil||!original.IsGlobalUnicast()||original.IsPrivate(){return nil,""}
@@ -174,6 +176,7 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
  }
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
+ if host=="t.me" && original!=target {a.web.forget(target)}
  a.mu.Lock();defer a.mu.Unlock()
  if target!="" {
   if a.failed==nil {a.failed=make(map[string]time.Time)}

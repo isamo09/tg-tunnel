@@ -32,9 +32,29 @@ public final class TunnelService extends VpnService {
     private final Handler ui=new Handler(Looper.getMainLooper());
     private String previous="";
     private final Runnable tick=new Runnable(){public void run(){if(destroyed)return;pollStatus();refresh();ui.postDelayed(this,750);}};
+    // Listen only for this live service instance. Dismissal must never start
+    // a service, change the selected mode or reconnect a stopped tunnel.
+    private final String dismissed="com.example.tgtunnel.PANEL_DISMISSED."+UUID.randomUUID();
+    private final BroadcastReceiver panelReceiver=new BroadcastReceiver(){
+        @Override public void onReceive(Context context,Intent intent){
+            if(!dismissed.equals(intent.getAction()))return;
+            ui.post(()->{
+                if(destroyed||stopping||shutdownQueued||!richNotification())return;
+                NotificationManager manager=getSystemService(NotificationManager.class);
+                if(!manager.areNotificationsEnabled())return;
+                NotificationChannel channel=manager.getNotificationChannel(CHANNEL);
+                if(channel==null||channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
+                previous="";
+                refresh();
+            });
+        }
+    };
     @Override public void onCreate(){
         super.onCreate();
         getSystemService(NotificationManager.class).createNotificationChannel(new NotificationChannel(CHANNEL,"lanNet",NotificationManager.IMPORTANCE_LOW));
+        IntentFilter filter=new IntentFilter(dismissed);
+        if(Build.VERSION.SDK_INT>=33)registerReceiver(panelReceiver,filter,Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(panelReceiver,filter);
         ui.post(tick);
     }
     private PendingIntent command(String action,int request){
@@ -102,6 +122,7 @@ public final class TunnelService extends VpnService {
         return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet")
             .setContentText(status).setSubText(busy?"Переключение…":null)
             .setStyle(new Notification.DecoratedCustomViewStyle())
+            .setDeleteIntent(PendingIntent.getBroadcast(this,21,new Intent(dismissed).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE))
             .setCustomContentView(compact).setCustomBigContentView(expanded)
             .setColor(vpn?purple:tg?green:muted).setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -326,6 +347,7 @@ public final class TunnelService extends VpnService {
     }
     @Override public void onDestroy(){
         destroyed=true;
+        unregisterReceiver(panelReceiver);
         shutdown(false);
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();

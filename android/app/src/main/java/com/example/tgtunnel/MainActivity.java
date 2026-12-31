@@ -323,7 +323,7 @@ public final class MainActivity extends Activity {
         LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(20),dp(20),dp(20));c.setBackground(shape(CARD,LINE,20));
         c.addView(text("Настройки",22,TEXT,true));c.addView(text("VPN локальный: IP-адрес не меняется.",14,MUTED,false));
         LinearLayout settingsWrapper=new LinearLayout(this);settingsWrapper.setOrientation(1);ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(c);settingsWrapper.addView(settingsScroll);Dialog dialog=styledDialog(settingsWrapper,false);TextView close=button("Закрыть",false);
-        LinearLayout notificationRow=settingsRow("Расширенное уведомление","Кнопки TG, VPN и выхода в уведомлении службы. На Android 14 и новее панель можно смахнуть.");
+        LinearLayout notificationRow=settingsRow("Расширенное уведомление","Кнопки TG, VPN и выхода в уведомлении службы. Если Android разрешит смахнуть панель, служба восстановит её по сигналу системы.");
         Switch notification=settingsSwitch(modePrefs.getBoolean("rich_notification",true));notificationRow.addView(notification);addSettingsRow(c,notificationRow);notificationRow.setOnClickListener(v->notification.toggle());notification.setOnCheckedChangeListener((b,on)->modePrefs.edit().putBoolean("rich_notification",on).apply());
         LinearLayout pin=settingsRow("Закрепить lanNet в шторке","Плитка показывает состояние VPN и TG и открывает управление. Она остаётся после очистки уведомлений.");
         pin.addView(text("＋",22,MUTED,true));
