@@ -252,9 +252,9 @@ func TestTLSCutInsideRealServerName(t *testing.T) {
 	}
 }
 
-func TestECHOuterNameNotUsedForAlternate(t *testing.T) {
+func helloWithECH(t *testing.T,host string) []byte {
  a,b:=net.Pipe();defer a.Close();defer b.Close()
- go tls.Client(a,&tls.Config{ServerName:"cloudflare-ech.com"}).Handshake()
+ go tls.Client(a,&tls.Config{ServerName:host}).Handshake()
  _=b.SetReadDeadline(time.Now().Add(time.Second))
  header:=make([]byte,5);if _,err:=io.ReadFull(b,header);err!=nil{t.Fatal(err)}
  payload:=make([]byte,int(binary.BigEndian.Uint16(header[3:5])));if _,err:=io.ReadFull(b,payload);err!=nil{t.Fatal(err)}
@@ -265,9 +265,32 @@ func TestECHOuterNameNotUsedForAlternate(t *testing.T) {
  binary.BigEndian.PutUint16(record[i:i+2],n+5)
  binary.BigEndian.PutUint16(record[3:5],uint16(len(record)-5))
  h:=len(record)-9;record[6]=byte(h>>16);record[7]=byte(h>>8);record[8]=byte(h)
+ return record
+}
+
+func TestECHOuterNameNotUsedForAlternate(t *testing.T) {
+ record:=helloWithECH(t,"cloudflare-ech.com")
  name,_,ech:=clientHelloInfo(record)
  if name!="cloudflare-ech.com"||!ech {t.Fatalf("incorrect ECH recognition: %q %v",name,ech)}
  c,d:=net.Pipe();defer c.Close();defer d.Close()
  go c.Write(record)
  if got:=failedDialName(d);got!=""{t.Fatalf("outer name used for alternate: %s",got)}
+}
+
+func TestYouTubeWithECHRouting(t *testing.T) {
+ for _,host:=range []string{"youtubei.googleapis.com","redirector.googlevideo.com","i.ytimg.com","yt3.ggpht.com"} {
+  record:=helloWithECH(t,host)
+  if got:=failedDialNameBufferedForTest(record);got!=host {t.Fatalf("missing route for %s: %q",host,got)}
+ }
+ for _,host:=range []string{"cloudflare-ech.com","notyoutube.com","youtube.com.example.org","other.googleapis.com"} {
+  if routingName(helloWithECH(t,host))!="" {t.Fatalf("unexpected ECH route for %s",host)}
+ }
+}
+
+func failedDialNameBufferedForTest(record []byte) string {
+ a,b:=net.Pipe()
+ defer a.Close()
+ defer b.Close()
+ go a.Write(record)
+ return failedDialName(b)
 }

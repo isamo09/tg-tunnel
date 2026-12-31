@@ -86,6 +86,23 @@ func failedDialName(c net.Conn) string {
 	return failedDialNameBuffered(c,bufio.NewReaderSize(c,16389))
 }
 
+// A client can advertise GREASE ECH alongside its normal visible name.
+// Only recognize specific YouTube services, never generic ECH cover names.
+// For these hosts connect also validates the original IP against DNS.
+func youtubeEndpoint(name string) bool {
+ for _, suffix := range []string{"youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com", "googlevideo.com", "ytimg.com", "yt3.ggpht.com", "youtube-nocookie.com"} {
+  if match(name,suffix) {return true}
+ }
+ return false
+}
+
+func routingName(hello []byte) string {
+ raw,_,ech:=clientHelloInfo(hello)
+ name:=strings.ToLower(raw)
+ if !validDomain(name) || net.ParseIP(name)!=nil || (ech && !youtubeEndpoint(name)) {return ""}
+ return name
+}
+
 func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
 	_ = c.SetReadDeadline(time.Now().Add(350*time.Millisecond))
 	defer c.SetReadDeadline(time.Time{})
@@ -95,11 +112,7 @@ func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
 	if n<8 || n>16384 {return ""}
 	hello,err:=b.Peek(n+5)
 	if err!=nil {return ""}
-	raw,_,ech:=clientHelloInfo(hello)
- if ech {return ""}
- name:=strings.ToLower(raw)
-	if !validDomain(name){return ""}
-	return name
+	return routingName(hello)
 }
 func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.mu.Lock()
@@ -304,9 +317,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		if n >= 8 && n <= 16384 {
 			if hello, e := b.Peek(n + 5); e == nil {
 				completeHello = hello[5] == 1
-				name,_,ech := clientHelloInfo(hello)
-    allowAlternate = !ech && validDomain(strings.ToLower(name))
-    if name != "" && !ech {
+				name := routingName(hello)
+    allowAlternate = name != ""
+    if allowAlternate {
 					p.tlsNames.Add(1)
 					host = strings.ToLower(name)
 				}

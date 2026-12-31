@@ -64,3 +64,19 @@ func TestFailedOriginalIsHistoryBeforeAnySuccessfulAlternate(t *testing.T) {
  a.confirm(host,addr,addr,now)
  if a.recentlyFailed(host,addr,now){t.Fatal("successful origin still marked failed")}
 }
+
+func TestYouTubeDNSBinding(t *testing.T) {
+ var a httpsAlternatives
+ now:=time.Now()
+ host:="youtubei.googleapis.com"
+ ip:=netip.MustParseAddr
+ origin:=ip("172.217.112.4")
+ answers:=[]netip.Addr{origin,ip("172.217.114.4"),ip("172.217.118.4")}
+ if !dnsContainsOrigin(origin,answers)||dnsContainsOrigin(origin,answers[1:]) {t.Fatal("incorrect DNS binding")}
+ a.invalidate(host,"172.217.112.4:443","172.217.114.4:443")
+ got:=a.candidates(host,"443",origin,answers,now)
+ if len(got)!=1||got[0]!=answers[2] {t.Fatalf("failed address still racing: %v",got)}
+ a.next=map[string]time.Time{host+"|172.217.112.4:443":now}
+ a.confirm(host,"172.217.112.4:443","172.217.118.4:443",now)
+ if a.preferred(host,"172.217.112.4:443",now)==""||a.preferred(host,"172.217.113.4:443",now)!="" {t.Fatal("cache escaped validated origin")}
+}

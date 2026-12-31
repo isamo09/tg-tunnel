@@ -26,6 +26,13 @@ func hostFamilyKey(host,address string) string {
  family:="6";if ip.Unmap().Is4(){family="4"}
  return host+"|family"+family+"|"+p
 }
+func dnsContainsOrigin(origin netip.Addr, answers []netip.Addr) bool {
+ for _,ip:=range answers {
+  if ip.Unmap()==origin.Unmap() {return true}
+ }
+ return false
+}
+
 func eligibleAlternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	original=original.Unmap()
@@ -53,6 +60,8 @@ func (a *httpsAlternatives) candidates(host,port string,original netip.Addr,ips 
  expiry:=func(ip netip.Addr) time.Time {t:=a.failed[host+"|"+net.JoinHostPort(ip.String(),port)];if !now.Before(t){return time.Time{}};return t}
  sort.SliceStable(out,func(i,j int)bool{return expiry(out[i]).Before(expiry(out[j]))})
  if len(out)>2 {out=out[:2]}
+ // A known TLS timeout can still win a TCP race against a fresh address.
+ if len(out)==2 && expiry(out[0]).IsZero() && !expiry(out[1]).IsZero() {out=out[:1]}
  return out
 }
 
@@ -66,7 +75,7 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	a.mu.Lock()
 	if a.next==nil {a.next=make(map[string]time.Time);a.good=make(map[string]cachedAlternative)}
 	cached:=a.good[key]
- if !now.Before(cached.until) {cached=a.good[hostFamilyKey(host,address)]}
+ if !youtubeEndpoint(host) && !now.Before(cached.until) {cached=a.good[hostFamilyKey(host,address)]}
  if now.Before(cached.until)&&cached.address!=address {
 		a.mu.Unlock()
 		attempt,done:=context.WithTimeout(ctx,2*time.Second)
@@ -83,14 +92,17 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	}
 	if now.Before(a.next[key]){a.mu.Unlock();return nil,""}
 	if len(a.next)>=256 {for k:=range a.next {delete(a.next,k);delete(a.good,k);break}}
-	a.next[key]=now.Add(10*time.Second)
-	a.mu.Unlock()
-	query,cancel:=context.WithTimeout(ctx,2*time.Second)
+	cooldown:=10*time.Second
+ if youtubeEndpoint(host) {cooldown=3*time.Second}
+ a.next[key]=now.Add(cooldown)
+ a.mu.Unlock()
+ query,cancel:=context.WithTimeout(ctx,2*time.Second)
 	family:="ip6"
 	if original.Unmap().Is4(){family="ip4"}
 	ips,e:=net.DefaultResolver.LookupNetIP(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
+ if youtubeEndpoint(host) && !dnsContainsOrigin(original,ips) {return nil,""}
  candidates:=a.candidates(host,port,original,ips,time.Now())
  type outcome struct{c net.Conn;address string}
  results:=make(chan outcome,len(candidates))
@@ -127,7 +139,8 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
   if a.good==nil{a.good=make(map[string]cachedAlternative)}
   if len(a.good)>=512 {for k:=range a.good{delete(a.good,k);break}}
   candidate:=cachedAlternative{address:target,until:now.Add(30*time.Second)}
-  a.good[key]=candidate;a.good[family]=candidate
+  a.good[key]=candidate
+  if !youtubeEndpoint(host) {a.good[family]=candidate}
  }
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
@@ -144,7 +157,7 @@ func (a *httpsAlternatives) invalidate(host,original,target string) {
 func (a *httpsAlternatives) preferred(host,original string,now time.Time) string {
  a.mu.Lock();defer a.mu.Unlock()
  candidate:=a.good[host+"|"+original]
- if !now.Before(candidate.until){candidate=a.good[hostFamilyKey(host,original)]}
+ if !youtubeEndpoint(host) && !now.Before(candidate.until){candidate=a.good[hostFamilyKey(host,original)]}
  if now.Before(candidate.until)&&candidate.address!=original{return candidate.address}
  return ""
 }

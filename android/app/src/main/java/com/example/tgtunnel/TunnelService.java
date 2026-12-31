@@ -107,9 +107,29 @@ public final class TunnelService extends VpnService {
             .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build();
     }
+    private long nextNotificationCheck;
     private void refresh(){
+        if(destroyed||stopping)return;
         String next=telegramRunning()+":"+vpnReady+":"+busy+":"+startupError+":"+richNotification();
-        if(!next.equals(previous)){previous=next;getSystemService(NotificationManager.class).notify(1,notification());}
+        NotificationManager manager=getSystemService(NotificationManager.class);
+        long now=SystemClock.elapsedRealtime();
+        if(next.equals(previous)){
+            if(!richNotification()||(!telegramRunning()&&!vpnReady)||now<nextNotificationCheck)return;
+            nextNotificationCheck=now+5000;
+            // Android 14 allows individual dismissal of ongoing notifications.
+            // Restore controls only for a live service and an enabled channel.
+            try{
+                if(!manager.areNotificationsEnabled())return;
+                NotificationChannel channel=manager.getNotificationChannel(CHANNEL);
+                if(channel==null||channel.getImportance()==NotificationManager.IMPORTANCE_NONE)return;
+                for(android.service.notification.StatusBarNotification item:manager.getActiveNotifications()){
+                    if(item.getId()==1&&item.getTag()==null)return;
+                }
+            }catch(RuntimeException unavailable){return;}
+        }
+        nextNotificationCheck=now+5000;
+        try{manager.notify(1,notification());previous=next;}
+        catch(SecurityException denied){previous=next;}
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){
         String action=intent==null?START:intent.getAction();
