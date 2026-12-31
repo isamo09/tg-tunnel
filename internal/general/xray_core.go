@@ -87,10 +87,10 @@ func xConfig(key string)(*xr.Config,string,error){
  Outbound:[]*xr.OutboundHandlerConfig{{SenderSettings:serial.ToTypedMessage(&proxyman.SenderConfig{StreamSettings:stream}),ProxySettings:serial.ToTypedMessage(&vo.Config{Vnext:[]*protocol.ServerEndpoint{endpoint}})}}},name,nil
 }
 
-func (x *xRouter) dial(ctx context.Context,network,addr string)(net.Conn,error){
+func (x *xRouter) dialLocked(ctx context.Context,network,addr string)(net.Conn,error){
  h,s,e:=net.SplitHostPort(addr);if e!=nil{return nil,e}
  n,e:=strconv.ParseUint(s,10,16);if e!=nil||n==0{return nil,invalidKey}
- x.mu.Lock();defer x.mu.Unlock()
+ if x.cfg.Paused{return nil,invalidKey}
  if ctx.Err()!=nil{return nil,ctx.Err()}
  if x.engine==nil{
   if len(x.cfg.Keys)==0{return nil,invalidKey}

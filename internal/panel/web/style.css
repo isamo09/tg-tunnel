@@ -75,3 +75,10 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 #preset-groups [data-route="2"] small{color:#d5bafa}
 #preset-groups [data-route="2"]{border-color:#8566a8;background:#2c223c}
 #preset-groups [data-route="1"]{border-color:#407062;background:#1a302f}
+#xr-list{display:grid;gap:7px;max-height:28vh;overflow-y:auto;overscroll-behavior:contain}
+#xr-list button{display:grid;text-align:left;gap:5px;min-width:0;white-space:normal;overflow-wrap:anywhere;padding:12px}
+#xr-list button[aria-pressed=true]{border-color:#d5bafa;background:#332b45}
+#xr-list small{color:#cbb6ed}
+#xr-remove{color:#ffb4ab;margin-top:8px}
+#xr-modal .update-actions{flex-wrap:wrap}
+#xr-apply{position:static}

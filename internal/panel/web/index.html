@@ -17,11 +17,17 @@
 <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="xr-title">
 <div class="modal-head"><h2 id="xr-title">VPN · Xray</h2><button id="xr-close" aria-label="Закрыть">✕</button></div>
 <p id="xr-info" role="status">Загрузка…</p>
-<div id="xr-profile" hidden><div id="xr-picker"><label for="xr-list">Сервер подписки</label><select id="xr-list"></select></div>
-<p id="xr-details"></p><button id="xr-apply" class="primary wide-button">Выбрать сервер</button>
-<div class="update-actions"><button id="xr-refresh">Обновить подписку</button><button id="xr-clear">Отключить</button></div></div>
-<details id="xr-add"><summary>Подписка или ключ</summary>
-<p class="muted">HTTPS-подписка или VLESS с TLS, REALITY либо WS + TLS. При подключении заменится текущий профиль и включится первый сервер. Данные хранятся на устройстве.</p>
+<div id="xr-profile" hidden>
+<label class="menu-row"><span>Автопереключение при сбое</span><input id="xr-auto" type="checkbox"></label>
+<p class="muted">Если после отправки данных нет ответа TCP, следующие подключения пойдут через другой сохранённый сервер.</p>
+<h3>Сохранённые серверы</h3>
+<div id="xr-list" role="group" aria-label="Серверы VPN"></div>
+<p id="xr-details"></p>
+<button id="xr-apply" class="primary wide-button">Использовать сервер</button>
+<div class="update-actions"><button id="xr-refresh">Обновить подписку</button><button id="xr-clear">Отключить VPN-профиль</button></div>
+<button id="xr-remove" class="wide-button">Удалить</button></div>
+<details id="xr-add"><summary>Добавить подписку или ключ</summary>
+<p class="muted">Ссылка HTTPS на подписку или ключ VLESS. Поддерживаются TCP с TLS/REALITY и WebSocket с TLS. Прежние профили сохранятся на устройстве.</p>
 <input type="password" id="xr-value" aria-label="Ссылка на подписку или ключ VLESS" autocomplete="off" placeholder="https://… или vless://…">
 <button id="xr-import" class="wide-button">Подключить профиль</button></details>
 <p class="muted">Маршруты сервисов меняются в разделе «Приложения и сайты».</p>

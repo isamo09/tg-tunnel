@@ -167,38 +167,59 @@ $('startup-tray').addEventListener('change',saveStartup);
 
 ;(()=>{
  const el=id=>document.getElementById('xr-'+id);
- let busy=false;
+ let busy=false,selected=0,confirmRemove=false;
+ function display(v){
+  const names=v.Names||[];
+  el('profile').hidden=!names.length;
+  el('add').open=!names.length;
+  el('auto').checked=!v.Manual;
+  el('clear').hidden=v.Paused;
+  const list=el('list');
+  function choose(i){
+   selected=i;confirmRemove=false;
+   for(const [j,item] of Array.from(list.children).entries())item.setAttribute('aria-pressed',String(j===i));
+   el('details').textContent=v.Details?.[i]||'';
+   el('refresh').hidden=!v.Feeds?.[i];
+   el('remove').textContent=v.Feeds?.[i]?'Удалить подписку со всеми серверами':'Удалить ключ';
+  }
+  list.replaceChildren(...names.map((name,i)=>{
+   const item=document.createElement('button'),label=document.createElement('strong'),source=document.createElement('small');
+   label.textContent=name;source.textContent=(i===v.Index&&!v.Paused?'● Активен · ':'')+v.Sources[i];
+   item.append(label,source);item.onclick=()=>choose(i);return item;
+  }));
+  choose(v.Index);
+  if(names.length)list.scrollTop=list.children[selected].offsetTop-list.offsetTop;
+  el('info').textContent=!names.length?'Добавьте первый профиль':(v.Paused?'Профиль отключён':'Выбран · '+names[v.Index])+' · Серверов: '+names.length;
+ }
  async function run(Action,options={}){
   if(busy)return;
   busy=true;
   const info=el('info');
   info.textContent=Action==='get'?'Загрузка…':'Применяем…';
-  el('modal').querySelectorAll('button:not(#xr-close)').forEach(b=>b.disabled=true);
+  const controls=()=>el('modal').querySelectorAll('button:not(#xr-close),input');
+  controls().forEach(b=>b.disabled=true);
   try{
    const response=await fetch('api/xray',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify({Action,...options}),cache:'no-store'});
    if(!response.ok)throw Error(await response.text());
-   const v=await response.json(), names=v.Names||[];
-   el('value').value='';
-   el('list').replaceChildren(...names.map((name,i)=>new Option(name,String(i))));
-   el('list').selectedIndex=v.Index;
-   el('profile').hidden=!names.length;
-   el('refresh').hidden=!v.Subscription;
-   el('add').open=!names.length;
-   el('picker').hidden=!v.Subscription;
-   el('apply').hidden=!v.Subscription;
-   const preview=()=>{el('details').textContent=v.Details?.[el('list').selectedIndex]||''};
-   el('list').onchange=preview;preview();
-   info.textContent=(Action==='apply'?'Сервер сохранён. ':'')+(names.length?'Выбран сервер · '+names[v.Index]:'Нет профиля. Для маршрута VPN подключите сервер.');
-  }catch(e){info.textContent=e.message}
-  finally{busy=false;el('modal').querySelectorAll('button').forEach(b=>b.disabled=false)}
+   const v=await response.json();
+   if(Action==='import'||Action==='get')el('value').value='';
+   display(v);
+  }catch(e){
+   if(Action==='auto')el('auto').checked=!el('auto').checked;
+   info.textContent=e.message; info.scrollIntoView({block:'nearest'});
+  }finally{busy=false;controls().forEach(b=>b.disabled=false)}
  }
  window.openXray=()=>{el('modal').hidden=false;document.body.classList.add('modal-open');el('close').focus();run('get')};
-
  el('settings').onclick=()=>{closeSettings();window.openXray()};
  el('close').onclick=()=>{el('value').value='';el('modal').hidden=true;document.body.classList.remove('modal-open')};
- el('import').onclick=()=>{const Value=el('value').value.trim();run(Value.startsWith('https://')?'subscribe':'key',{Value})};
- el('refresh').onclick=()=>run('refresh');
+ el('import').onclick=()=>run('import',{Value:el('value').value.trim()});
+ el('refresh').onclick=()=>run('refresh',{Index:selected});
  el('clear').onclick=()=>run('clear');
- el('apply').onclick=()=>run('apply',{Index:Math.max(0,el('list').selectedIndex)});
+ el('apply').onclick=()=>run('apply',{Index:selected});
+ el('auto').onchange=()=>run('auto',{Manual:!el('auto').checked});
+ el('remove').onclick=()=>{
+  if(confirmRemove)run('remove',{Index:selected});
+  else{confirmRemove=true;el('remove').textContent='Подтвердить удаление'}
+ };
  el('modal').addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();el('close').click()}});
 })();

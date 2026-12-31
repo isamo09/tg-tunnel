@@ -7,6 +7,8 @@ import (
  "encoding/json"
  "io"
  "net"
+ "net/http"
+ "net/http/httptest"
  "path/filepath"
  "strings"
  "sync/atomic"
@@ -91,4 +93,60 @@ func TestServerSwitchPreservesRoutes(t *testing.T){
  if e!=nil||!v.Subscription||len(v.Names)!=2||v.Index!=1||!p.xray.matches("claude.ai"){t.Fatal("switch",e)}
  b,_:=json.Marshal(v)
  if strings.Contains(string(b),"private")||strings.Contains(string(b),"11111111"){t.Fatal("secret in profile view")}
+}
+
+func TestSubscriptionFormats(t *testing.T){
+ a:=sampleX+"one.example.org:443?security=tls#First"
+ b:=sampleX+"two.example.org:443?security=tls&type=ws#Second"
+ for _,feed:=range []string{"\ufeff"+a+"\r\n"+b,base64.RawURLEncoding.EncodeToString([]byte(a+"\n"+b)),base64.StdEncoding.EncodeToString([]byte(a+"\n"+b)),`["`+a+`","`+b+`"]`}{
+  keys,e:=parseFeed(feed);if e!=nil||len(keys)!=2{t.Fatal("feed",e)}
+ }
+ raw:=`[{"remarks":"Node 1","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"one.example.org","port":443,"users":[{"id":"11111111-2222-4333-8444-555555555555"}]}]},"streamSettings":{"security":"tls","network":"tcp"}}]}]`
+ if keys,e:=parseFeed(raw);e!=nil||len(keys)!=1{t.Fatal("JSON",e)}
+ if _,e:=parseFeed("<html>login</html>");e==nil{t.Fatal("accepted HTML")}
+ if subscriptionURL("hiddify://import/https://example.org/a")!="https://example.org/a"{t.Fatal("deep link")}
+}
+
+func TestProfileBookAndFailover(t *testing.T){
+ a:=sampleX+"one.example.org:443?security=tls#One"
+ b:=sampleX+"two.example.org:443?security=tls#Two"
+ d:=sampleX+"three.example.org:443?security=tls#Three"
+ var p,q Proxy
+ path:=filepath.Join(t.TempDir(),"book")
+ if e:=p.LoadXray(path);e!=nil{t.Fatal(e)}
+ if e:=p.xray.cfg.install("https://example.org/private",[]string{a,b});e!=nil{t.Fatal(e)}
+ ctx:=context.Background()
+ v,e:=p.ConfigureXray(ctx,XRequest{Action:"import",Value:d})
+ if e!=nil||len(v.Names)!=3||v.Index!=2{t.Fatal(v,e)}
+ if e=q.LoadXray(path);e!=nil{t.Fatal(e)}
+ if !q.xray.failover(0,time.Now())||q.xray.cfg.Index!=0||q.xray.failover(0,time.Now().Add(time.Minute)){t.Fatal("stale failover")}
+ v,e=q.ConfigureXray(ctx,XRequest{Action:"clear"})
+ if e!=nil||len(v.Names)!=3||!v.Paused||q.xray.configured(){t.Fatal("pause")}
+ v,e=q.ConfigureXray(ctx,XRequest{Action:"apply",Index:2})
+ if e!=nil||v.Paused||v.Index!=2{t.Fatal("resume")}
+ v,e=q.ConfigureXray(ctx,XRequest{Action:"remove",Index:0})
+ if e!=nil||len(v.Names)!=1||v.Index!=0||v.Paused||v.Names[0]!="Three"{t.Fatal("remove",v,e)}
+}
+
+func TestXrayFirstResponse(t *testing.T){
+ for _,reply:=range []bool{false,true}{
+  a,b:=net.Pipe()
+  failed:=false
+  conn:=&watchedXray{Conn:a,failed:func(){failed=true}}
+  go func(){defer b.Close();buf:=make([]byte,1);b.Read(buf);if reply{b.Write(buf)}}()
+  conn.Write([]byte{1})
+  conn.Read(make([]byte,1))
+  conn.Close()
+  if failed==reply{t.Fatal("failure detector",reply)}
+ }
+}
+
+func TestFetchSubscriptionTLS(t *testing.T){
+ server:=httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  if r.URL.Path=="/private"{http.Redirect(w,r,"/feed",302);return}
+  io.WriteString(w,base64.StdEncoding.EncodeToString([]byte(sampleX+"one.example.org:443?security=tls\n"+sampleX+"two.example.org:443?security=tls")))
+ }))
+ defer server.Close()
+ keys,e:=fetchWithTransport(context.Background(),server.URL+"/private",server.Client().Transport)
+ if e!=nil||len(keys)!=2{t.Fatal("HTTPS subscription",e)}
 }

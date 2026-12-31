@@ -2,7 +2,7 @@ package general
 
 import (
  "context"
- "encoding/base64"
+
  "encoding/json"
  "errors"
  "io"
@@ -33,15 +33,19 @@ type xSettings struct{
  Keys []string
  Index int
  Subscription string
+ Sources []string
+ Paused,Manual bool
  Groups []string
 }
-type XRequest struct{Action,Value string; Index int}
-type XView struct{Names,Details []string; Index int; Subscription bool}
+type XRequest struct{Action,Value string; Index int; Manual bool}
+type XView struct{Names,Details,Sources []string; Index int; Subscription,Paused,Manual bool; Feeds []bool}
 type xRouter struct{
  update,mu sync.Mutex
  cfg xSettings
  file string
  engine *xr.Instance
+ generation uint64
+ lastSwitch time.Time
 }
 func (p *Proxy) LoadXray(path string)error{
  x:=&p.xray
@@ -53,11 +57,13 @@ func (p *Proxy) LoadXray(path string)error{
  var cfg xSettings
  if e!=nil||json.Unmarshal(data,&cfg)!=nil||cfg.Index<0||cfg.Index>=max(1,len(cfg.Keys)){return errors.New("Ошибка чтения настроек Xray")}
  for _,key:=range cfg.Keys{if _,_,err:=xConfig(key);err!=nil{return invalidKey}}
+ if !cfg.migrate(){return errors.New("Ошибка списка профилей Xray")}
  x.cfg=cfg
  return nil
 }
 func (x *xRouter) close(){
  x.mu.Lock();defer x.mu.Unlock()
+ x.generation++
  if x.engine!=nil{x.engine.Close();x.engine=nil}
 }
 func (x *xRouter) save(c xSettings)error{
@@ -70,31 +76,21 @@ func (x *xRouter) save(c xSettings)error{
  err:=f.Close();if e!=nil{return e};if err!=nil{return err}
  return os.Rename(f.Name(),x.file)
 }
-func readKeys(data string)[]string{
- data=strings.TrimSpace(data)
- if !strings.Contains(data,"://"){
-  raw:=strings.TrimRight(strings.Join(strings.Fields(data),""),"=")
-  b,e:=base64.RawStdEncoding.DecodeString(raw);if e!=nil{b,_=base64.RawURLEncoding.DecodeString(raw)}
-  data=string(b)
- }
- var keys []string
- for _,line:=range strings.Split(data,"\n"){
-  key:=strings.TrimSpace(line)
-  if _,_,e:=xConfig(key);e==nil{keys=append(keys,key);if len(keys)==256{break}}
- }
- return keys
-}
 func fetchKeys(ctx context.Context,link string)([]string,error){
+ return fetchWithTransport(ctx,link,&http.Transport{DialContext:netpath.Dialer().DialContext,DisableKeepAlives:true})
+}
+func fetchWithTransport(ctx context.Context,link string,tr http.RoundTripper)([]string,error){
  bad:=errors.New("Не удалось загрузить HTTPS-подписку")
  u,e:=url.Parse(link);if e!=nil||u.Scheme!="https"||u.Hostname()==""||u.User!=nil{return nil,bad}
  req,e:=http.NewRequestWithContext(ctx,"GET",link,nil);if e!=nil{return nil,bad}
- tr:=&http.Transport{DialContext:netpath.Dialer().DialContext,DisableKeepAlives:true}
+ req.Header.Set("User-Agent","lanNet/1.2 (Xray; VLESS)")
+ req.Header.Set("Accept","text/plain, application/json, */*")
  client:=http.Client{Transport:tr,Timeout:12*time.Second,CheckRedirect:func(r *http.Request,via []*http.Request)error{
  if r.URL.Scheme!="https"||len(via)>4{return bad};return nil}}
  res,e:=client.Do(req);if e!=nil{return nil,bad};defer res.Body.Close()
- data,e:=io.ReadAll(io.LimitReader(res.Body,1048577));if e!=nil||res.StatusCode!=200||len(data)>1048576{return nil,bad}
- keys:=readKeys(string(data));if len(keys)==0{return nil,invalidKey}
- return keys,nil
+ if res.StatusCode!=200{return nil,fmt.Errorf("Сервер подписки вернул HTTP %d",res.StatusCode)}
+ data,e:=io.ReadAll(io.LimitReader(res.Body,4194305));if e!=nil{return nil,bad};if len(data)>4194304{return nil,errors.New("Подписка больше 4 МБ")}
+ return parseFeed(string(data))
 }
 func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
  x:=&p.xray
@@ -102,34 +98,46 @@ func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
  x.mu.Lock();cfg:=x.cfg;x.mu.Unlock()
  v:=XView{}
 
+ if !cfg.migrate(){return v,invalidKey}
+ if r.Action=="import"{
+  r.Value=subscriptionURL(r.Value)
+  if strings.HasPrefix(strings.ToLower(r.Value),"https://"){r.Action="subscribe"}else{r.Action="key"}
+ }
  switch r.Action{
  case "get":
- case "clear":cfg=xSettings{Groups:cfg.Groups}
+ case "clear":cfg.Paused=true
+ case "auto":cfg.Manual=r.Manual
  case "key":
-  key:=strings.TrimSpace(r.Value)
+  key:=normalizeLink(r.Value)
   if _,_,e:=xConfig(key);e!=nil{return v,e}
-  cfg.Keys=[]string{key};cfg.Index=0;cfg.Subscription=""
+  if e:=cfg.install("",[]string{key});e!=nil{return v,e}
  case "subscribe","refresh":
-  link:=strings.TrimSpace(r.Value);if r.Action=="refresh"{link=cfg.Subscription}
-  keys,e:=fetchKeys(ctx,link);if e!=nil{return v,e}
-  idx:=0
+  link:=subscriptionURL(r.Value)
   if r.Action=="refresh" {
-   idx=-1
-   for i,key:=range keys{if key==cfg.Keys[cfg.Index]{idx=i;break}}
-   if idx<0{return v,errors.New("Выбранный сервер изменился. Подключите подписку заново")}
+   if r.Index<0||r.Index>=len(cfg.Keys)||cfg.Sources[r.Index]==""{return v,invalidKey}
+   link=cfg.Sources[r.Index]
   }
-  cfg.Keys=keys;cfg.Subscription=link;cfg.Index=idx
+  keys,e:=fetchKeys(ctx,link);if e!=nil{return v,e}
+  if e=cfg.install(link,keys);e!=nil{return v,e}
+ case "remove":
+  if r.Index<0||r.Index>=len(cfg.Keys){return v,invalidKey}
+  cfg.remove(r.Index)
  case "apply":
-  if r.Index<0||r.Index>=max(1,len(cfg.Keys)){return v,invalidKey}
-  cfg.Index=r.Index
+  if r.Index<0||r.Index>=len(cfg.Keys){return v,invalidKey}
+  cfg.Index=r.Index;cfg.Paused=false
  default:return v,errors.New("Неизвестная команда")
  }
  if r.Action!="get"{
   if e:=x.save(cfg);e!=nil{return v,errors.New("Не удалось сохранить Xray")}
-  x.mu.Lock();old:=x.engine;x.engine=nil;x.cfg=cfg;x.mu.Unlock()
+  x.mu.Lock()
+  var old *xr.Instance
+  if r.Action!="auto"{old=x.engine;x.engine=nil;x.generation++;x.lastSwitch=time.Time{}}
+  x.cfg=cfg;x.mu.Unlock()
   if old!=nil{old.Close()}
  }
- for _,key:=range cfg.Keys{
+ for i,key:=range cfg.Keys{
+  v.Sources=append(v.Sources,sourceName(cfg.Sources[i]))
+  v.Feeds=append(v.Feeds,cfg.Sources[i]!="")
   _,name,_:=xConfig(key);v.Names=append(v.Names,name)
   u,_:=url.Parse(key);params:=u.Query()
   transport:=params.Get("type");if transport==""||transport=="raw"{transport="tcp"}
@@ -138,7 +146,7 @@ func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
   if flow:=params.Get("flow");flow!=""{detail+="\nFlow · "+flow}
   v.Details=append(v.Details,detail)
  }
- v.Index=cfg.Index;v.Subscription=cfg.Subscription!=""
+ v.Index=cfg.Index;v.Paused=cfg.Paused;v.Manual=cfg.Manual;v.Subscription=len(cfg.Keys)>0&&cfg.Sources[cfg.Index]!=""
  return v,nil
 }
 // Migrate the old separate Xray selection once. An explicit empty list stays empty.
@@ -149,11 +157,11 @@ func(p *Proxy) MergeXrayRules(r Rules)(Rules,error){
  return Normalize(r)
 }
 
-func (x *xRouter) configured()bool{x.mu.Lock();defer x.mu.Unlock();return len(x.cfg.Keys)>0}
-func (x *xRouter) enabled()bool{x.mu.Lock();defer x.mu.Unlock();return len(x.cfg.Keys)>0&&len(x.cfg.Groups)>0}
+func (x *xRouter) configured()bool{x.mu.Lock();defer x.mu.Unlock();return !x.cfg.Paused&&len(x.cfg.Keys)>0}
+func (x *xRouter) enabled()bool{x.mu.Lock();defer x.mu.Unlock();return !x.cfg.Paused&&len(x.cfg.Keys)>0&&len(x.cfg.Groups)>0}
 func (x *xRouter) matches(host string)bool{
  x.mu.Lock();defer x.mu.Unlock()
- if len(x.cfg.Keys)==0{return false}
+ if x.cfg.Paused||len(x.cfg.Keys)==0{return false}
  host=strings.ToLower(strings.TrimSuffix(host,"."))
  for _,g:=range Presets{
    if !contains(x.cfg.Groups,g.Name){continue}

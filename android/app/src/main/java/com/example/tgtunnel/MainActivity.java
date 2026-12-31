@@ -220,9 +220,23 @@ public final class MainActivity extends Activity {
             EditText search=new EditText(this);search.setSingleLine(true);search.setTextColor(TEXT);search.setHintTextColor(MUTED);search.setHint("Поиск приложения");appSelection.addView(search);
             ListView apps=new ListView(this);apps.setNestedScrollingEnabled(true);appSelection.addView(apps,lp(-1,dp(320)));
             ArrayList<AppEntry> filtered=new ArrayList<>(found);
-            Comparator<AppEntry> appOrder=Comparator.<AppEntry,Boolean>comparing(x->!checkedApp.test(x.pkg)).thenComparing(x->x.label.toLowerCase(Locale.ROOT)).thenComparing(x->x.pkg);
+            Map<String,Runnable> pendingMoves=new HashMap<>();
+            Comparator<AppEntry> appOrder=Comparator.<AppEntry,Boolean>comparing(x->!pendingMoves.containsKey(x.pkg)&&!checkedApp.test(x.pkg)).thenComparing(x->x.label.toLowerCase(Locale.ROOT)).thenComparing(x->x.pkg);
             filtered.sort(appOrder);
             BaseAdapter adapter=new BaseAdapter(){
+                private void reorder(String pkg){
+                    Runnable old=pendingMoves.remove(pkg);
+                    if(old!=null)apps.removeCallbacks(old);
+                    if(!checkedApp.test(pkg)){
+                        Runnable move=()->{
+                            pendingMoves.remove(pkg);
+                            if(dialog.isShowing()){filtered.sort(appOrder);notifyDataSetChanged();}
+                        };
+                        pendingMoves.put(pkg,move);
+                        apps.postDelayed(move,7000L);
+                    }else filtered.sort(appOrder);
+                    notifyDataSetChanged();
+                }
                 public int getCount(){return filtered.size();}
                 public Object getItem(int p){return filtered.get(p);}
                 public long getItemId(int p){return p;}
@@ -234,12 +248,12 @@ public final class MainActivity extends Activity {
                     TextView b=routeChoice(info.label+(manual?" · вручную":"")+"\n"+pkg,appState.applyAsInt(pkg),state->{
                         selectedApps.remove(pkg);vpnApps.remove(pkg);excludedApps.remove(pkg);
                         if(state==2)vpnApps.add(pkg);else if(state==1)selectedApps.add(pkg);else excludedApps.add(pkg);
-                        filtered.sort(appOrder);notifyDataSetChanged();
+                        reorder(pkg);
                     });
                     b.setEnabled(Build.VERSION.SDK_INT>=29);
                     b.setOnLongClickListener(v->{
                         selectedApps.remove(pkg);vpnApps.remove(pkg);excludedApps.remove(pkg);
-                        filtered.sort(appOrder);notifyDataSetChanged();return true;
+                        reorder(pkg);return true;
                     });
                     row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
                     row.setOnClickListener(v->{if(b.isEnabled())b.performClick();});return row;
