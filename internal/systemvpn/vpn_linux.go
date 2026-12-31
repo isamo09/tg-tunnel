@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"strings"
+ "sync/atomic"
 
 	"github.com/isamo09/tg-tunnel/internal/tunnel"
 	"golang.org/x/sys/unix"
@@ -34,8 +35,10 @@ func underlying() (path, error) {
 	v6, _ := defaultInterface("-6")
 	return path{v4, v6}, nil
 }
+var tunSequence atomic.Uint32
+
 func newDevice() (tunnel.Device, string, error) {
-	name := fmt.Sprintf("tgtun%d", os.Getpid()%1000000)
+	name := fmt.Sprintf("tgtun%d", (os.Getpid()+int(tunSequence.Add(1)-1))%1000000)
 	fd, e := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if e != nil {
 		return nil, "", e

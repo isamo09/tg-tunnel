@@ -349,12 +349,10 @@ func (m *Manager) stopModeLocked(mode string) error {
 	if mode == "general" {
 		c := m.cfg
 		c.GeneralWanted = false
-		if e := m.save(c); e != nil {
-			return e
-		}
+		err := m.save(c)
 		m.cfg = c
 		m.stopGeneralLocked()
-		return nil
+		return err
 	}
 	if mode != "telegram" {
 		return fmt.Errorf("invalid mode")

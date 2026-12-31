@@ -32,6 +32,8 @@ type Panel struct {
 
 // DesktopControls are available only in the authenticated embedded desktop panel.
 type DesktopState struct {
+ StartupTray bool `json:"startupTray"`
+ StartupDock bool `json:"startupDock"`
  Autostart bool `json:"autostart"`
 	Channel    string `json:"channel"`
 	VPNEnabled bool   `json:"vpnEnabled"`
@@ -46,7 +48,7 @@ type DesktopState struct {
 	Message    string `json:"message"`
 }
 type DesktopControls struct {
- Autostart func(bool) error
+ Autostart func(bool,bool) error
 	State           func() DesktopState
 	SystemVPN       func(bool) error
 	Debug           func(bool) error
@@ -148,7 +150,7 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 				}
 			case "autostart":
     enabled,err:=strconv.ParseBool(q.Get("enabled"))
-    if err!=nil{e=err}else if desktop.Autostart==nil{e=fmt.Errorf("autostart unavailable")}else{e=desktop.Autostart(enabled)}
+    if err!=nil{e=err}else if desktop.Autostart==nil{e=fmt.Errorf("autostart unavailable")}else{e=desktop.Autostart(enabled,enabled && q.Get("tray")=="true")}
    case "preferences":
 				auto, err := strconv.ParseBool(q.Get("auto"))
 				if err != nil {

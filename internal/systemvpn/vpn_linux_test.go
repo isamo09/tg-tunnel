@@ -31,6 +31,7 @@ func TestRealTUNRoutes(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer p.Stop()
+	for cycle:=0;cycle<2;cycle++ {
 	s, e := Start(p)
 	if e != nil {
 		t.Fatal(e)
@@ -49,8 +50,22 @@ func TestRealTUNRoutes(t *testing.T) {
 			t.Fatalf("route left after close %s: %s %v", prefix, out, e)
 		}
 	}
+	}
 	after, e := cmd("ip", "-4", "route", "show", "default").run()
 	if e != nil || after != before {
 		t.Fatal("default route changed", before, after, e)
 	}
 }
+
+func TestHelperCloseOrder(t *testing.T) {
+ events:=[]string{}
+ d:=&elevatedTUN{Device:closeRecorder{&events,"device"},input:closeRecorder{&events,"control"},done:make(chan struct{})}
+ close(d.done)
+ d.Close()
+ d.Close()
+ if strings.Join(events,",")!="device,control" {t.Fatal(events)}
+}
+type closeRecorder struct {events *[]string; name string}
+func (c closeRecorder) Close() error {*c.events=append(*c.events,c.name);return nil}
+func (c closeRecorder) Read([]byte)(int,error){panic("unexpected read")}
+func (c closeRecorder) Write([]byte)(int,error){panic("unexpected write")}

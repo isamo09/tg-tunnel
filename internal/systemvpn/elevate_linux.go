@@ -52,8 +52,9 @@ func (d *elevatedTUN) configure(v6 bool) error {
 func (d *elevatedTUN) Close() error {
  var e error
  d.once.Do(func(){
-  d.input.Close()
+  // ip tuntap del must be able to attach to the single-queue device.
   if d.Device!=nil {e=d.Device.Close()}
+  d.input.Close()
   select{case <-d.done:case <-time.After(2*time.Second):}
  })
  return e
@@ -83,11 +84,12 @@ func elevatedDevice(name string)(tunnel.Device,string,error) {
  if e=d.await("ready",90*time.Second);e!=nil{d.Close();return nil,"",e}
  fd,e:=unix.Open("/dev/net/tun",unix.O_RDWR|unix.O_CLOEXEC,0)
  if e!=nil {d.Close();return nil,"",e}
- defer unix.Close(fd)
+
  req,e:=unix.NewIfreq(name)
  if e==nil {req.SetUint16(unix.IFF_TUN|unix.IFF_NO_PI);e=unix.IoctlIfreq(fd,unix.TUNSETIFF,req)}
- if e!=nil {d.Close();return nil,"",e}
+ if e!=nil {unix.Close(fd);d.Close();return nil,"",e}
  d.Device,e=tunnel.NewFD(fd)
+ unix.Close(fd)
  if e!=nil{d.Close();return nil,"",e}
  return d,name,nil
 }

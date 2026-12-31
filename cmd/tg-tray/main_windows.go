@@ -312,7 +312,7 @@ func main() {
 	}
 	w.taskbar = uint32(call(user, "RegisterWindowMessageW", ptr(str("TaskbarCreated"))))
 	w.addTray()
-	call(user, "ShowWindow", w.hwnd, 5)
+	if desktop.StartMinimized(){w.hide()}else{call(user, "ShowWindow", w.hwnd, 5)}
 	call(user, "UpdateWindow", w.hwnd)
 	view := edge.NewChromium()
 	w.view = view

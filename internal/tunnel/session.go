@@ -57,6 +57,7 @@ type Session struct {
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
 	once    sync.Once
+	detached chan struct{}
 	done    chan struct{}
 	failure atomic.Pointer[string]
 	rx, tx  atomic.Int64
@@ -70,7 +71,7 @@ func New(dev Device, p *general.Proxy, mtu int, match Match) (*Session, error) {
 		return nil, fmt.Errorf("invalid TUN device/proxy/MTU")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{dev: dev, p: p, ep: channel.New(1024, uint32(mtu), ""), ctx: ctx, cancel: cancel, done: make(chan struct{})}
+	s := &Session{dev: dev, p: p, ep: channel.New(1024, uint32(mtu), ""), ctx: ctx, cancel: cancel, detached: make(chan struct{}), done: make(chan struct{})}
 	st, err := core.CreateStack(&core.Config{LinkEndpoint: s.ep, TransportHandler: handler{p, match}})
 	if err != nil {
 		cancel()
@@ -170,12 +171,19 @@ func (s *Session) Close() {
 	s.once.Do(func() {
 		s.cancel()
 		s.dev.Close()
+		close(s.detached)
 		s.wg.Wait()
 		s.ep.Close()
 		s.stack.Close()
 		s.stack.Wait()
 		close(s.done)
 	})
+}
+// Detach releases the device before returning. Stack workers may still be
+// draining connections, which the proxy stop immediately following this closes.
+func (s *Session) Detach() {
+ go s.Close()
+ <-s.detached
 }
 func (s *Session) Done() <-chan struct{} { return s.done }
 func (s *Session) Error() string {

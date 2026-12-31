@@ -3,7 +3,6 @@ package mobile
 import (
 	"fmt"
 	"sync"
-	"time"
 
 	"github.com/isamo09/tg-tunnel/internal/tunnel"
 )
@@ -55,7 +54,7 @@ func StopVPN() {
 	vpnSession = nil
 	vpnMu.Unlock()
 	if s != nil {
-		s.CloseWithin(2 * time.Second)
+		s.Detach()
 	}
 }
 

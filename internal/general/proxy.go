@@ -402,10 +402,11 @@ func (p *Proxy) Stop() {
 	r.cancel()
 	r.mu.Lock()
 	r.stopped = true
-	for c := range r.conns {
-		c.Close()
-	}
+	conns := make([]net.Conn,0,len(r.conns))
+	for c := range r.conns { conns=append(conns,c) }
 	r.mu.Unlock()
+	// Workers can unregister while their connections are closing.
+	for _,c:=range conns { c.Close() }
 	for _, s := range r.servers {
 		s.Close()
 	}

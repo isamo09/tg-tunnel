@@ -32,6 +32,7 @@ func main() {
 	w.SetSize(width, height, webview.HintNone)
 	w.SetSize(350, 480, webview.HintMin)
 	w.Navigate(a.Panel.URL)
+	if desktop.StartMinimized(){desktopHide(w)()}
 	a.StartChecks()
 	w.Run()
 }

@@ -97,7 +97,8 @@ func (a *App) State() panel.DesktopState {
 		vpnError = s.Error()
 		rx, tx = s.Packets()
 	}
-	return panel.DesktopState{Autostart: startupEnabled(), VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, VPNPackets: fmt.Sprintf("%d / %d", rx, tx), Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
+	tray:=startupMatches(true)
+ return panel.DesktopState{Autostart: tray||startupMatches(false), StartupTray:tray, StartupDock:runtime.GOOS=="darwin", VPNEnabled: a.cfg.SystemVPN, VPNActive: vpnActive, VPNError: vpnError, VPNPackets: fmt.Sprintf("%d / %d", rx, tx), Channel: a.cfg.Channel, Auto: a.cfg.Auto, Debug: a.cfg.Debug, WebResize: runtime.GOOS != "windows", CanHide: a.hide != nil, Busy: a.busy, Message: a.message}
 }
 func (a *App) startVPN() error {
 	s, e := systemvpn.Start(a.Modes.General)

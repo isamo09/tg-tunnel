@@ -30,3 +30,16 @@ func fileStartupEnabled(path string, content []byte) bool {
  b,e:=os.ReadFile(path)
  return e==nil&&string(b)==string(content)
 }
+
+const trayArg = "--start-minimized"
+
+func StartMinimized() bool {
+ for _,arg:=range os.Args[1:] {
+  if arg==trayArg {return true}
+ }
+ return false
+}
+func traySuffix(tray bool) string {
+ if tray {return " "+trayArg}
+ return ""
+}

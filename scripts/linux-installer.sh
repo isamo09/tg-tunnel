@@ -123,7 +123,7 @@ install -m 755 "$tmp/$arch" "$prefix/lanNet"
 install -m 644 "$tmp/icon.png" "$icon"
 install -m 755 "$tmp/tun-admin.sh" "$prefix/tun-admin.sh"
 vpn_note=
-if [[ "$grant" == yes && -f "$prefix/.vpn-authorized" && -x /usr/libexec/lannet/tun-helper ]]; then
+if [[ "$grant" == yes && -f "$prefix/.vpn-authorized" && -x /usr/libexec/lannet/tun-helper ]] && cmp -s "$tmp/tun-helper.sh" /usr/libexec/lannet/tun-helper; then
   vpn_note='Права локального VPN уже настроены.'
 elif [[ "$grant" == yes ]]; then
   if command -v pkexec >/dev/null && pkexec /bin/sh "$tmp/tun-admin.sh" install "$tmp/tun-helper.sh"; then

@@ -12,7 +12,16 @@ test "$(/usr/bin/id -u)" = 0
 case "$uid" in ''|*[!0-9]*) exit 2;; esac
 test "$uid" = "${PKEXEC_UID:-}"
 ip tuntap add dev "$name" mode tun user "$uid"
-cleanup() { ip tuntap del dev "$name" mode tun >/dev/null 2>&1 || :; }
+cleanup() {
+  trap - EXIT
+  ip link set dev "$name" down 2>/dev/null || :
+  tries=0
+  until ip tuntap del dev "$name" mode tun 2>/dev/null; do
+    tries=$((tries+1))
+    [ "$tries" -lt 10 ] || return 1
+    sleep 0.1
+  done
+}
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 ip addr add 10.231.0.2/30 dev "$name"
