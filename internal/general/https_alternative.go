@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sort"
  "strings"
 	"time"
 )
@@ -16,6 +17,7 @@ type httpsAlternatives struct {
 	mu sync.Mutex
 	next map[string]time.Time
 	good map[string]cachedAlternative
+	failed map[string]time.Time
 }
 type cachedAlternative struct {address string; until time.Time}
 func hostFamilyKey(host,address string) string {
@@ -24,7 +26,7 @@ func hostFamilyKey(host,address string) string {
  family:="6";if ip.Unmap().Is4(){family="4"}
  return host+"|family"+family+"|"+p
 }
-func alternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
+func eligibleAlternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	original=original.Unmap()
 	for _,ip:=range ips {
@@ -33,10 +35,27 @@ func alternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
 		duplicate:=false
 		for _,old:=range out {if old==ip {duplicate=true;break}}
 		if !duplicate {out=append(out,ip)}
-		if len(out)>=2 {break}
 	}
 	return out
 }
+func alternativeIPs(original netip.Addr, ips []netip.Addr) []netip.Addr {
+ out:=eligibleAlternativeIPs(original,ips)
+ if len(out)>2 {out=out[:2]}
+ return out
+}
+
+// Rotate recently unsuccessful destinations across all DNS answers. The
+// cooldown is advisory: if every answer failed, a later probe may try again.
+func (a *httpsAlternatives) candidates(host,port string,original netip.Addr,ips []netip.Addr,now time.Time) []netip.Addr {
+ out:=eligibleAlternativeIPs(original,ips)
+ a.mu.Lock()
+ defer a.mu.Unlock()
+ expiry:=func(ip netip.Addr) time.Time {t:=a.failed[host+"|"+net.JoinHostPort(ip.String(),port)];if !now.Before(t){return time.Time{}};return t}
+ sort.SliceStable(out,func(i,j int)bool{return expiry(out[i]).Before(expiry(out[j]))})
+ if len(out)>2 {out=out[:2]}
+ return out
+}
+
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
 	dest,port,e:=net.SplitHostPort(address)
 	if e!=nil{return nil,""}
@@ -53,7 +72,9 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 		attempt,done:=context.WithTimeout(ctx,2*time.Second)
 		c,e:=dial(attempt,"tcp",cached.address)
 		done()
-		if e==nil{return c,cached.address}
+		if e==nil&&c!=nil{return c,cached.address}
+		if c!=nil {c.Close()}
+		a.invalidate(host,address,cached.address)
 		a.mu.Lock()
 		for k,v:=range a.good {if v.address==cached.address&&strings.HasPrefix(k,host+"|"){delete(a.good,k)}}
 		a.next[key]=now.Add(10*time.Second)
@@ -70,14 +91,14 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	ips,e:=net.DefaultResolver.LookupNetIP(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
- candidates:=alternativeIPs(original,ips)
+ candidates:=a.candidates(host,port,original,ips,time.Now())
  type outcome struct{c net.Conn;address string}
  results:=make(chan outcome,len(candidates))
  attempt,done:=context.WithTimeout(ctx,2*time.Second)
  defer done()
  for _,ip:=range candidates {
   address:=net.JoinHostPort(ip.String(),port)
-  go func(){c,e:=dial(attempt,"tcp",address);if e!=nil {if c!=nil{c.Close()};c=nil};results<-outcome{c,address}}()
+  go func(){c,e:=dial(attempt,"tcp",address);if e!=nil {if c!=nil{c.Close()};c=nil;if attempt.Err()==nil {a.invalidate(host,address,address)}};results<-outcome{c,address}}()
  }
  for remaining:=len(candidates);remaining>0;remaining--{
   res:=<-results
@@ -92,9 +113,11 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 // Cache only a different address which has returned a TLS handshake byte.
 // A TCP connect alone is not evidence that the route works.
 func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
- if target=="" || target==original {return}
+ if target=="" {return}
  key:=host+"|"+original
  a.mu.Lock();defer a.mu.Unlock()
+ delete(a.failed,host+"|"+target)
+ if target==original {return}
  family:=hostFamilyKey(host,original)
  if family==""||family!=hostFamilyKey(host,target){return}
  // An alternate confirmed through a previous exact-host DNS lookup may
@@ -109,6 +132,12 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
  a.mu.Lock();defer a.mu.Unlock()
+ if target!="" {
+  if a.failed==nil {a.failed=make(map[string]time.Time)}
+  if len(a.failed)>=512 {for k:=range a.failed {delete(a.failed,k);break}}
+  key:=host+"|"+target
+  if now:=time.Now();!now.Before(a.failed[key]) {a.failed[key]=now.Add(45*time.Second)}
+ }
  for k,v:=range a.good {if v.address==target&&strings.HasPrefix(k,host+"|"){delete(a.good,k)}}
 }
 

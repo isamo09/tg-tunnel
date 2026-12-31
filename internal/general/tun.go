@@ -126,7 +126,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	var b *bufio.Reader
 	if network=="tcp" {
 		b=bufio.NewReaderSize(c,16389)
-		if (contains(rules.Groups,"Telegram")||force) && p.telegram!=nil {
+		if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && p.telegram!=nil {
 			if handled,err:=p.telegram.TryTransparent(r.ctx,c,b,address);handled {
 				p.selected.Add(1)
 				if err!=nil && r.ctx.Err()==nil && !errors.Is(err,io.EOF) && !errors.Is(err,net.ErrClosed) {p.telegramFailed.Add(1);p.recordError(fmt.Errorf("TUN Telegram WSS: %w",err))}
@@ -190,7 +190,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 						if failedHost!="" {err=fmt.Errorf("%s: %w",failedHost,err)}
 					}
 					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
-     if (contains(rules.Groups,"Telegram")||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
+     if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
 					msg:=err.Error()
 					p.lastTCPTimeout.Store(&msg)
 				}

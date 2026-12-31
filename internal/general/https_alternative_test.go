@@ -39,3 +39,18 @@ func TestConfirmedAlternateSharedOnlyWithSameHostAndFamily(t *testing.T) {
  a.invalidate(host,"192.0.2.3:443",target)
  if a.preferred(host,"192.0.2.4:443",now)!="" {t.Fatal("failed host alternative retained")}
 }
+
+func TestRecentlyFailedAlternativesRotate(t *testing.T) {
+ var a httpsAlternatives
+ now:=time.Now()
+ ip:=netip.MustParseAddr
+ origin:=ip("142.251.150.4")
+ ips:=[]netip.Addr{ip("142.251.151.4"),ip("142.251.152.4"),ip("142.251.153.4"),ip("142.251.154.4")}
+ a.failed=map[string]time.Time{"example.org|142.251.151.4:443":now.Add(time.Minute),"example.org|142.251.152.4:443":now.Add(time.Minute)}
+ got:=a.candidates("example.org","443",origin,ips,now)
+ if len(got)!=2||got[0]!=ips[2]||got[1]!=ips[3] {t.Fatalf("expected untried addresses; got %v",got)}
+ got=a.candidates("example.org","443",origin,ips,now.Add(2*time.Minute))
+ if len(got)!=2||got[0]!=ips[0] {t.Fatalf("cooldown did not expire: %v",got)}
+ got=a.candidates("other.example","443",origin,ips,now)
+ if got[0]!=ips[0] {t.Fatal("cooldown leaked across hostnames")}
+}

@@ -64,7 +64,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
   replacement,err=dial(ctx,"tcp",addr)
   cancel()
  }else{err=nil}
- if err!=nil {return remote,nil,fmt.Errorf("initial TLS: %v; retry TCP: %w",oldErr,err)}
+ if err!=nil {return remote,nil,fmt.Errorf("initial TLS (%s): %v; retry TCP: %w",choice,oldErr,err)}
 	if !r.add(replacement) {replacement.Close();return remote,nil,context.Canceled}
 	remote=replacement
 	p.tlsRetries.Add(1)
@@ -84,5 +84,5 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
     r.httpsAlternative.invalidate(host,original,addr)
 	p.routes.report(host,next,false,time.Now())
     p.routes.failedPair(host,choice,next,time.Now())
-	return remote,nil,fmt.Errorf("initial TLS: %v; retry TLS: %w",oldErr,err)
+	return remote,nil,fmt.Errorf("initial TLS (%s): %v; retry TLS (%s): %w",choice,oldErr,next,err)
 }

@@ -66,6 +66,7 @@ public final class TunnelService extends VpnService {
         Intent open=new Intent(this,MainActivity.class).setAction(REQUEST_VPN).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP|Intent.FLAG_ACTIVITY_CLEAR_TOP);
         return PendingIntent.getActivity(this,7,open,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
     }
+    private boolean richNotification(){return getSharedPreferences("tunnel",MODE_PRIVATE).getBoolean("rich_notification",true);}
     private Notification notification(){
         boolean tg=telegramRunning(),vpn=vpnReady;
         PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
@@ -74,6 +75,12 @@ public final class TunnelService extends VpnService {
         String vpnStatus=(vpn?"● ":"○ ")+"VPN · "+(vpn?"вкл.":"выкл.");
         String status=tgStatus+"  •  "+vpnStatus;
         String summary=busy?"Переключение…":!startupError.isEmpty()?"Ошибка · откройте приложение":tg||vpn?"Локальные службы работают":"Службы остановлены";
+        if(!richNotification()){
+            return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet").setContentText(status)
+                .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
+                .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true)
+                .setOnlyAlertOnce(true).setShowWhen(false).build();
+        }
         RemoteViews compact=new RemoteViews(getPackageName(),R.layout.notification_tunnel_compact);
         RemoteViews expanded=new RemoteViews(getPackageName(),R.layout.notification_tunnel_expanded);
         for(RemoteViews view:new RemoteViews[]{compact,expanded}){
@@ -101,7 +108,7 @@ public final class TunnelService extends VpnService {
             .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build();
     }
     private void refresh(){
-        String next=telegramRunning()+":"+vpnReady+":"+busy+":"+startupError;
+        String next=telegramRunning()+":"+vpnReady+":"+busy+":"+startupError+":"+richNotification();
         if(!next.equals(previous)){previous=next;getSystemService(NotificationManager.class).notify(1,notification());}
     }
     @Override public int onStartCommand(Intent intent,int flags,int startId){

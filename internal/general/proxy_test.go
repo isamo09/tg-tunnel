@@ -152,3 +152,11 @@ func TestPreferTCPAndSpeedtest(t *testing.T) {
 	r.PreferTCP = false
 	if e = p.SetRules(r); e != nil || p.PreferTCP() { t.Fatalf("could not restore UDP: %v",e) }
 }
+
+func TestAllTrafficAndExpandedCatalog(t *testing.T) {
+ r,e:=Normalize(Rules{Groups:[]string{"Медуза","RuTracker"},Technique:"auto",AllTraffic:true})
+ if e!=nil||!r.AllTraffic||!r.Matches("example.org")||!r.Matches("203.0.113.1")||r.Matches("") {t.Fatalf("all-traffic rules: %+v %v",r,e)}
+ r.AllTraffic=false
+ if r.Matches("example.org")||!r.Matches("www.meduza.io")||!r.Matches("rutracker.org")||r.Matches("notrutracker.org") {t.Fatal("selected service rules not restored")}
+ if Defaults().Matches("meduza.io")||!Defaults().Matches("yt3.ggpht.com"){t.Fatal("unexpected catalog defaults")}
+}

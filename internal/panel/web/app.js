@@ -106,15 +106,17 @@ function renderGeneral(s){
  $('technique').value=routeMode;
  $('processed-count').textContent='TLS изменено: '+(g.modified||0)+' · Ошибок: '+(g.errors||0);$('vpn-packets').hidden=!debug||!vpn;$('vpn-packets').textContent='IP-пакеты вход/выход: '+(native()?.vpnPackets?.()||desktopVPNPackets||'—');$('vpn-last-error').hidden=!debug||!(g.lastError||desktopVPNError);$('vpn-last-error').textContent=g.lastError||desktopVPNError||'';
 }
+function updateServiceCount(){const all=document.querySelectorAll('[data-group]');$('service-count').textContent=[...all].filter(e=>e.checked).length+' / '+all.length}
+$('preset-groups').addEventListener('change',updateServiceCount);
 async function loadRules(){
  if(rulesLoaded)return;
  try{const r=await request('general');if(currentMode!=='general')return;const cfg=r.status.general.rules;const root=$('preset-groups');root.replaceChildren();
  for(const group of r.presets){const el=document.createElement('label');el.className='preset-row';const input=document.createElement('input');input.type='checkbox';input.dataset.group=group.name;input.checked=cfg.groups.includes(group.name);const txt=document.createElement('span');txt.textContent=group.name;const count=document.createElement('small');count.textContent=group.domains.length+' дом.';el.append(input,txt,count);el.title=group.domains.join(', ');root.append(el);}
- $('custom-rules').value=cfg.custom.join('\n');$('technique').value=cfg.technique;$('prefer-tcp').checked=!!cfg.preferTCP;
- $('rule-count').textContent=cfg.groups.length+' групп · '+cfg.custom.length+' правил';rulesLoaded=true;
+ $('custom-rules').value=cfg.custom.join('\n');$('technique').value=cfg.technique;$('prefer-tcp').checked=!!cfg.preferTCP;$('all-traffic').checked=!!cfg.allTraffic;updateServiceCount();
+ $('rule-count').textContent=cfg.allTraffic?'Весь трафик':cfg.groups.length+' групп · '+cfg.custom.length+' правил';rulesLoaded=true;
  }catch(e){notify(e.message)}
 }
-$('save-rules').addEventListener('click',async()=>{if(!rulesLoaded)return;const b=$('save-rules');b.disabled=true;try{const cfg={groups:[...document.querySelectorAll('[data-group]:checked')].map(e=>e.dataset.group),custom:$('custom-rules').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),technique:routeMode,preferTCP:$('prefer-tcp').checked};const r=await fetch('api/general',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(cfg)});if(!r.ok)throw Error(await r.text());render(await r.json());rulesLoaded=false;await loadRules();notify('Правила сохранены')}catch(e){notify(e.message)}finally{b.disabled=false}});
+$('save-rules').addEventListener('click',async()=>{if(!rulesLoaded)return;const b=$('save-rules');b.disabled=true;try{const cfg={groups:[...document.querySelectorAll('[data-group]:checked')].map(e=>e.dataset.group),custom:$('custom-rules').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),technique:routeMode,preferTCP:$('prefer-tcp').checked,allTraffic:$('all-traffic').checked};const r=await fetch('api/general',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(cfg)});if(!r.ok)throw Error(await r.text());render(await r.json());rulesLoaded=false;await loadRules();notify('Правила сохранены')}catch(e){notify(e.message)}finally{b.disabled=false}});
 function showModeList(open){$('mode-list').hidden=!open;$('mode-button').setAttribute('aria-expanded',String(open))}
 $('mode-button').addEventListener('click',()=>showModeList($('mode-list').hidden));
 document.addEventListener('click',e=>{if(!e.target.closest('.brand'))showModeList(false)});

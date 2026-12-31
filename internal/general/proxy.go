@@ -32,7 +32,7 @@ type Group struct {
 var Presets = []Group{
 	{"Telegram", []string{"telegram.org", "t.me", "telegram.me", "telegram.dog", "telegra.ph", "telesco.pe", "telegram-cdn.org"}, []string{"org.telegram.messenger", "org.telegram.messenger.web", "org.thunderdog.challegram", "org.telegram.plus", "nekox.messenger"}},
 	{"Discord", []string{"discord.com", "discord.gg", "discordapp.com", "discordapp.net", "discord.media", "discordcdn.com", "discordstatus.com"}, []string{"com.discord"}},
-	{"YouTube", []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com", "youtubeeducation.googleapis.com"}, []string{"com.google.android.youtube", "com.google.android.apps.youtube.music", "com.google.android.apps.youtube.kids", "com.google.android.youtube.tv", "app.revanced.android.youtube", "app.revanced.android.apps.youtube.music"}},
+	{"YouTube", []string{"youtube.com", "youtu.be", "youtube-nocookie.com", "googlevideo.com", "ytimg.com", "youtubei.googleapis.com", "youtube.googleapis.com", "youtubeembeddedplayer.googleapis.com", "youtubeeducation.googleapis.com", "ggpht.com", "youtube-ui.l.google.com"}, []string{"com.google.android.youtube", "com.google.android.apps.youtube.music", "com.google.android.apps.youtube.kids", "com.google.android.youtube.tv", "app.revanced.android.youtube", "app.revanced.android.apps.youtube.music"}},
 	{"WhatsApp", []string{"whatsapp.com", "whatsapp.net", "wa.me"}, []string{"com.whatsapp", "com.whatsapp.w4b"}},
 	{"Instagram / Facebook", []string{"instagram.com", "cdninstagram.com", "facebook.com", "fbcdn.net", "fb.com", "messenger.com"}, []string{"com.instagram.android", "com.instagram.lite", "com.facebook.katana", "com.facebook.lite", "com.facebook.orca", "com.facebook.mlite"}},
 	{"X / Twitter", []string{"x.com", "twitter.com", "t.co", "twimg.com"}, []string{"com.twitter.android", "com.twitter.android.lite"}},
@@ -41,6 +41,19 @@ var Presets = []Group{
 	{"Speedtest", []string{"speedtest.net", "ookla.com", "speedtestcustom.com"}, []string{"org.zwanoo.android.speedtest"}},
 	{"Google Search", []string{"google.com", "google.ru", "gstatic.com"}, []string{"com.google.android.googlequicksearchbox"}},
 	{"GitHub", []string{"github.com", "githubusercontent.com", "githubassets.com", "github.io", "githubapp.com", "ghcr.io", "github.community", "github.dev"}, []string{"com.github.android"}},
+	{"Медуза", []string{"meduza.io"}, []string{"io.meduza.meduza"}},
+	{"RuTracker", []string{"rutracker.org", "rutracker.net"}, nil},
+	{"Медиазона", []string{"zona.media"}, nil},
+	{"Новая газета Европа", []string{"novayagazeta.eu"}, nil},
+	{"BBC", []string{"bbc.com", "bbc.co.uk", "bbci.co.uk"}, nil},
+	{"Радио Свобода", []string{"svoboda.org", "rferl.org"}, nil},
+	{"Настоящее время", []string{"currenttime.tv"}, nil},
+	{"Deutsche Welle", []string{"dw.com"}, nil},
+	{"The Bell", []string{"thebell.io"}, nil},
+	{"DOXA", []string{"doxa.team"}, nil},
+	{"LinkedIn", []string{"linkedin.com", "licdn.com"}, []string{"com.linkedin.android"}},
+	{"SoundCloud", []string{"soundcloud.com", "sndcdn.com"}, []string{"com.soundcloud.android"}},
+	{"Twitch", []string{"twitch.tv", "ttvnw.net", "jtvnw.net"}, []string{"tv.twitch.android.app"}},
 }
 
 type Rules struct {
@@ -48,12 +61,13 @@ type Rules struct {
 	Custom    []string `json:"custom"`
 	Technique string   `json:"technique"`
 	PreferTCP bool `json:"preferTCP,omitempty"`
+	AllTraffic bool `json:"allTraffic,omitempty"`
 }
 
 func Defaults() Rules {
 	r := Rules{Technique: "auto", Custom: []string{}}
 	for _, g := range Presets {
-		if g.Name == "Google Search" { continue } // opt-in; ordinary traffic stays direct
+		if !contains([]string{"Telegram", "Discord", "YouTube", "WhatsApp", "Instagram / Facebook", "X / Twitter", "Signal", "Wikipedia", "Speedtest", "GitHub"}, g.Name) { continue } // new groups are opt-in
 		r.Groups = append(r.Groups, g.Name)
 	}
 	return r
@@ -65,7 +79,7 @@ func Normalize(r Rules) (Rules, error) {
 	if len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
 		return r, fmt.Errorf("too many rules")
 	}
-	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}, PreferTCP: r.PreferTCP}
+	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}, PreferTCP: r.PreferTCP, AllTraffic: r.AllTraffic}
 	for _, name := range r.Groups {
 		found := false
 		for _, g := range Presets {
@@ -163,6 +177,7 @@ func (p *Proxy) MatchesApp(pkg string) bool {
 
 func (r Rules) Matches(host string) bool {
 	host = strings.TrimSuffix(strings.ToLower(strings.Trim(host, "[]")), ".")
+	if r.AllTraffic && host != "" { return true }
 	for _, g := range Presets {
 		if contains(r.Groups, g.Name) {
 			for _, d := range g.Domains {
@@ -673,6 +688,8 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 	}
 	if tech == "split" {
 		if e = all(w, b[:5+cut]); e == nil {
+			// A brief pause gives separate writes a chance to leave the socket separately.
+			time.Sleep(12 * time.Millisecond)
 			e = all(w, b[5+cut:])
 		}
 		return len(b), e == nil, e
@@ -689,6 +706,7 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 			if e = all(w, record[:cut]); e != nil {
 				break
 			}
+			time.Sleep(12 * time.Millisecond)
 			if e = all(w, record[cut:]); e != nil {
 				break
 			}
