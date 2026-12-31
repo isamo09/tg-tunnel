@@ -154,3 +154,16 @@ func (a *httpsAlternatives) hasGood(now time.Time) bool {
  for _,v:=range a.good {if now.Before(v.until){return true}}
  return false
 }
+
+// A failed original address is relevant even when no alternate has yet
+// returned TLS. Do not wait for another full handshake just to learn this.
+func (a *httpsAlternatives) recentlyFailed(host,address string,now time.Time) bool {
+ a.mu.Lock();defer a.mu.Unlock()
+ return now.Before(a.failed[host+"|"+address])
+}
+func (a *httpsAlternatives) hasHistory(now time.Time) bool {
+ a.mu.Lock();defer a.mu.Unlock()
+ for _,v:=range a.good {if now.Before(v.until){return true}}
+ for _,v:=range a.failed {if now.Before(v){return true}}
+ return false
+}

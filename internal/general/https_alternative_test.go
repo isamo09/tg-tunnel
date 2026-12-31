@@ -54,3 +54,13 @@ func TestRecentlyFailedAlternativesRotate(t *testing.T) {
  got=a.candidates("other.example","443",origin,ips,now)
  if got[0]!=ips[0] {t.Fatal("cooldown leaked across hostnames")}
 }
+
+func TestFailedOriginalIsHistoryBeforeAnySuccessfulAlternate(t *testing.T) {
+ var a httpsAlternatives
+ host,addr:="youtubei.googleapis.com","172.217.119.4:443"
+ a.invalidate(host,addr,addr)
+ now:=time.Now()
+ if !a.hasHistory(now)||!a.recentlyFailed(host,addr,now)||a.recentlyFailed("other.example",addr,now){t.Fatal("failed origin history missing or leaked")}
+ a.confirm(host,addr,addr,now)
+ if a.recentlyFailed(host,addr,now){t.Fatal("successful origin still marked failed")}
+}

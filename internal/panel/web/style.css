@@ -56,3 +56,5 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .service-catalog[open]>summary .chevron{transform:rotate(225deg)}
 .service-catalog:not([open])>summary .chevron{transform:rotate(-90deg)}
 .general-rules>label.channel{display:flex;align-items:center;justify-content:space-between;gap:10px}
+
+#target-selection>label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}

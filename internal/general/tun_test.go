@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"bufio"
 	"context"
+ "encoding/binary"
 	"io"
 	"net"
 	"testing"
@@ -249,4 +250,24 @@ func TestTLSCutInsideRealServerName(t *testing.T) {
 		joined:=append(append([]byte(nil),wire[5:5+cut]...),wire[10+cut:]...)
 		if !bytes.Equal(joined,payload){t.Fatalf("%s altered handshake bytes",tech)}
 	}
+}
+
+func TestECHOuterNameNotUsedForAlternate(t *testing.T) {
+ a,b:=net.Pipe();defer a.Close();defer b.Close()
+ go tls.Client(a,&tls.Config{ServerName:"cloudflare-ech.com"}).Handshake()
+ _=b.SetReadDeadline(time.Now().Add(time.Second))
+ header:=make([]byte,5);if _,err:=io.ReadFull(b,header);err!=nil{t.Fatal(err)}
+ payload:=make([]byte,int(binary.BigEndian.Uint16(header[3:5])));if _,err:=io.ReadFull(b,payload);err!=nil{t.Fatal(err)}
+ record:=append(header,payload...)
+ // Insert ECH after SNI; the extension parser must scan the whole list.
+ i:=9+34;i+=1+int(record[i]);i+=2+int(binary.BigEndian.Uint16(record[i:i+2]));i+=1+int(record[i])
+ n:=binary.BigEndian.Uint16(record[i:i+2]);record=append(record,0xfe,0x0d,0,1,0)
+ binary.BigEndian.PutUint16(record[i:i+2],n+5)
+ binary.BigEndian.PutUint16(record[3:5],uint16(len(record)-5))
+ h:=len(record)-9;record[6]=byte(h>>16);record[7]=byte(h>>8);record[8]=byte(h)
+ name,_,ech:=clientHelloInfo(record)
+ if name!="cloudflare-ech.com"||!ech {t.Fatalf("incorrect ECH recognition: %q %v",name,ech)}
+ c,d:=net.Pipe();defer c.Close();defer d.Close()
+ go c.Write(record)
+ if got:=failedDialName(d);got!=""{t.Fatalf("outer name used for alternate: %s",got)}
 }

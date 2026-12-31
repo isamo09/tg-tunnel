@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"strings"
-	"sync/atomic"
  "syscall"
 	"time"
 )
@@ -24,12 +23,19 @@ func serverName(b []byte) string {
 
 // Return the hostname and its exact byte offset in the record.
 func serverNameOffset(b []byte) (string, int) {
+ name, offset, _ := clientHelloInfo(b)
+ return name, offset
+}
+
+// An ECH outer SNI is not proof of the real destination. Never resolve it to
+// a substitute address. GREASE ECH is treated conservatively too.
+func clientHelloInfo(b []byte) (string, int, bool) {
 	if len(b) < 43 || b[0] != 22 || b[1] != 3 || b[5] != 1 || !singleClientHello(b) {
-		return "", 0
+		return "", 0, true
 	}
 	p := b[9:]
 	if len(p) < 35 {
-		return "", 0
+		return "", 0, true
 	}
 	i := 34
 	skip := func(n int) bool {
@@ -40,35 +46,38 @@ func serverNameOffset(b []byte) (string, int) {
 		return true
 	}
 	if !skip(1+int(p[i])) || i+2 > len(p) {
-		return "", 0
+		return "", 0, true
 	}
 	if !skip(2+int(binary.BigEndian.Uint16(p[i:]))) || i >= len(p) {
-		return "", 0
+		return "", 0, true
 	}
 	if !skip(1+int(p[i])) || i+2 > len(p) {
-		return "", 0
+		return "", 0, true
 	}
 	end := i + 2 + int(binary.BigEndian.Uint16(p[i:]))
 	i += 2
 	if end > len(p) {
-		return "", 0
+		return "", 0, true
 	}
+	name, offset, ech := "", 0, false
 	for i+4 <= end {
 		typ := binary.BigEndian.Uint16(p[i:])
 		n := int(binary.BigEndian.Uint16(p[i+2:]))
 		i += 4
 		if i+n > end {
-			return "", 0
+			return "", 0, true
 		}
+		if typ == 0xfe0d { ech = true }
 		if typ == 0 && n >= 5 && p[i+2] == 0 {
 			l := int(binary.BigEndian.Uint16(p[i+3:]))
 			if l > 0 && l <= n-5 {
-				return string(p[i+5 : i+5+l]), 9+i+5
+				name, offset = string(p[i+5 : i+5+l]), 9+i+5
 			}
 		}
 		i += n
 	}
-	return "", 0
+	if i != end { return "", 0, true }
+	return name, offset, ech
 }
 // After an unsuccessful TCP dial the client's first record is usually already
 // queued. A short bounded read identifies the failed HTTPS destination without
@@ -86,7 +95,9 @@ func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
 	if n<8 || n>16384 {return ""}
 	hello,err:=b.Peek(n+5)
 	if err!=nil {return ""}
-	name:=strings.ToLower(serverName(hello))
+	raw,_,ech:=clientHelloInfo(hello)
+ if ech {return ""}
+ name:=strings.ToLower(raw)
 	if !validDomain(name){return ""}
 	return name
 }
@@ -143,7 +154,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
  var failedHost string
  recovered:=false
  effectiveAddress:=address
- if network=="tcp" && port=="443" && r.ctx.Err()==nil && r.httpsAlternative.hasGood(time.Now()) {
+ if network=="tcp" && port=="443" && r.ctx.Err()==nil && r.httpsAlternative.hasHistory(time.Now()) {
   // Look only at already-buffered data, or wait briefly for a client-first
   // hello. A confirmed per-name alternative avoids the original TCP timeout.
   failedHost=failedDialNameBuffered(c,b)
@@ -155,6 +166,14 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
      if remote!=nil{remote.Close()};remote=nil;e=nil;r.httpsAlternative.invalidate(failedHost,address,target)
     }
    }
+  }
+ }
+ // The original address may accept TCP but repeatedly blackhole TLS.
+ // Use the existing rate-limited exact-name resolver before re-dialing it.
+ if network=="tcp" && port=="443" && !recovered && failedHost!="" &&
+  (force||rules.Matches(failedHost)) && r.httpsAlternative.recentlyFailed(failedHost,address,time.Now()) {
+  if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
+   remote=alt;e=nil;blocked=false;recovered=true;effectiveAddress=target;p.httpsRecovered.Add(1)
   }
  }
  if !blocked && !recovered {
@@ -217,15 +236,13 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	if network == "udp" {
 		p.direct.Add(1)
 		idle := 60 * time.Second
-		if port == "53" {
-			idle = 15 * time.Second
-		} else if port == "443" {
+        if port == "53" {
+            p.relayDNS(r,c,remote,dial,address)
+            return
+        } else if port == "443" {
 			p.udp443.Add(1)
 		}
-		var sent atomic.Bool
-		replied:=false
-		expired:=relayDatagrams(r.ctx,c,remote,idle,func(n int64){p.up.Add(n);if n>0{sent.Store(true)}},func(n int64){p.down.Add(n)},func(){replied=true;if port=="443"{p.udp443Replies.Add(1)}})
-		if port=="53"&&expired&&sent.Load()&&!replied&&r.ctx.Err()==nil{p.recordDNSError(fmt.Errorf("TUN UDP DNS %s: no reply before idle timeout",address))}
+        relayDatagrams(r.ctx,c,remote,idle,func(n int64){p.up.Add(n)},func(n int64){p.down.Add(n)},func(){if port=="443"{p.udp443Replies.Add(1)}})
 
 		return
 	}
@@ -276,6 +293,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	first, e := b.Peek(1)
 	var h []byte
 	completeHello := false
+ allowAlternate := false
 	if e == nil && first[0] == 22 {
 		// Slow or split TLS handshakes need more time; only TLS candidates wait.
 		c.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -286,7 +304,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		if n >= 8 && n <= 16384 {
 			if hello, e := b.Peek(n + 5); e == nil {
 				completeHello = hello[5] == 1
-				if name := serverName(hello); name != "" {
+				name,_,ech := clientHelloInfo(hello)
+    allowAlternate = !ech && validDomain(strings.ToLower(name))
+    if name != "" && !ech {
 					p.tlsNames.Add(1)
 					host = strings.ToLower(name)
 				}
@@ -316,7 +336,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
                     // A previously observed TLS response on another DNS address
                     // is useful to other flows, not merely the elected retry.
                     // Do not change destination when only TCP was confirmed.
-                    if effectiveAddress==address {
+                    if allowAlternate && effectiveAddress==address {
                         if target:=r.httpsAlternative.preferred(host,address,time.Now());target!="" {
                             ctx,cancel:=context.WithTimeout(r.ctx,2*time.Second)
                             alt,err:=dial(ctx,"tcp",target)
@@ -341,7 +361,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					record := append([]byte(nil),hello...)
 					_,_ = b.Discard(len(record))
 					var err error
-					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,address,host,record,token)
+					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,address,host,record,token,allowAlternate)
 					if err!=nil {
 						if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
 						return

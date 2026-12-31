@@ -21,7 +21,7 @@ func singleClientHello(b []byte) bool {
 
 // retryHello owns at most one new upstream socket. Stop once ANY server byte
 // is received (even a TLS alert); never replay after the peer has responded.
-func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, original, host string, record []byte, token uint64) (net.Conn, []byte,error) {
+func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, original, host string, record []byte, token uint64, allowAlternate bool) (net.Conn, []byte,error) {
 	failed := false
 	defer func(){p.routes.finishProbe(host,token,failed,time.Now())}()
 	choice := p.routes.pick(host)
@@ -56,7 +56,9 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 	// Prefer a different public address of this exact TLS name when the
  // initial handshake produced no bytes. If unavailable, keep the original
  // address and existing fallback technique.
- replacement,target:=r.httpsAlternative.connect(r.ctx,dial,host,original)
+ var replacement net.Conn
+ var target string
+ if allowAlternate {replacement,target=r.httpsAlternative.connect(r.ctx,dial,host,original)}
  if replacement!=nil {p.httpsRecovered.Add(1);addr=target}
  if replacement==nil {
   addr=original
