@@ -4,6 +4,7 @@ go 1.24.11
 
 require (
 	github.com/gorilla/websocket v1.5.3
+	github.com/xtls/xray-core v1.250608.0
 	github.com/jchv/go-webview2 v0.0.0-20260205173254-56598839c808
 	github.com/webview/webview_go v0.0.0-20240831120633-6173450d4dd6
 	github.com/xjasonlyu/tun2socks/v2 v2.6.0

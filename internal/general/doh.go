@@ -34,6 +34,7 @@ var dohServers = [2]dohEndpoint{
 }
 
 type secureDNS struct {
+ xcache xCache
  clients [2]*http.Client
  retryGoogle atomic.Int64
  last atomic.Pointer[string]
@@ -178,6 +179,7 @@ func (d *secureDNS) serve(ctx context.Context,c net.Conn,tcp bool,p *Proxy,provi
    reply[3]=0x82
    clear(reply[6:12])
   }
+  if err==nil && p!=nil {d.xcache.remember(reply,&p.xray)}
   c.SetWriteDeadline(time.Now().Add(3*time.Second))
   if tcp {
    binary.BigEndian.PutUint16(size[:],uint16(len(reply)))

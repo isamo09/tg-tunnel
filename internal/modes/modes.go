@@ -151,6 +151,7 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 			return nil, e
 		}
 	}
+ if err:=g.LoadXray(path);err!=nil{return nil,err}
 	m := &Manager{TG: p, General: g, cfg: c, path: path}
 	if migrate {
 		if e := m.save(c); e != nil {

@@ -107,6 +107,13 @@ func NewModes(m *modes.Manager, port int, desktop *DesktopControls) (*Panel, err
 			return
 		}
 		path := strings.TrimPrefix(r.URL.Path, prefix)
+ if path=="api/xray"{
+ if r.Method!="POST"||r.Header.Get("X-Tunnel-Control")!="1"{http.Error(w,"Forbidden",403);return}
+ var req general.XRequest
+ if json.NewDecoder(http.MaxBytesReader(w,r.Body,16384)).Decode(&req)!=nil{http.Error(w,"Invalid input",400);return}
+ v,err:=m.General.ConfigureXray(r.Context(),req);if err!=nil{http.Error(w,err.Error(),400);return}
+ w.Header().Set("Content-Type","application/json");json.NewEncoder(w).Encode(v);return
+ }
  if path=="api/error-journal" {
  if r.Method!="POST" || r.Header.Get("X-Tunnel-Control")!="1" {http.Error(w,"Forbidden",403);return}
  if desktop!=nil && !desktop.State().Debug {http.Error(w,"Debug disabled",403);return}

@@ -58,3 +58,12 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 .general-rules>label.channel{display:flex;align-items:center;justify-content:space-between;gap:10px}
 
 #target-selection>label{display:block;color:var(--muted);font-size:13px;margin:10px 0 5px}
+
+#xr-modal{z-index:60}
+#xr-modal .modal-card{overflow:auto;max-height:88vh;overscroll-behavior:contain}
+#xr-modal summary,#xr-info{color:#d5bafa;cursor:pointer;overflow-wrap:anywhere}
+#xr-modal details,#xr-groups{margin:14px 0;padding:12px;background:#141a25;border-radius:16px}
+#xr-modal select,#xr-value{display:block;width:100%;min-width:0;background:#111720;color:#eef2fa;border:1px solid #485266;border-radius:12px;padding:12px;font:inherit;margin:10px 0}
+#xr-modal input[type=checkbox]{accent-color:#cea8f7}
+#xr-apply{position:sticky;bottom:0;background:#d1b3fa;color:#271c38}
+#xr-route,#xr-settings{margin-bottom:12px;color:#dabdfc}

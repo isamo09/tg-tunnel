@@ -233,6 +233,7 @@ type Stats struct {
 }
 type dialFunc func(context.Context, string, string) (net.Conn, error)
 type Proxy struct {
+ xray xRouter
  journal errorjournal.Journal
 	telegram *core.Proxy
 	telegramFailed, httpsRecovered atomic.Int64
@@ -432,6 +433,7 @@ func (p *Proxy) Stop() {
 	p.run = nil
 	r.cancel()
  r.dns.close()
+ p.xray.close()
 	r.mu.Lock()
 	r.stopped = true
 	conns := make([]net.Conn,0,len(r.conns))
@@ -527,18 +529,21 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 	p.mu.Lock()
 	rules := p.rules
 	p.mu.Unlock()
-	selected := force || rules.Matches(host)
+	viaX := p.xray.matches(host)
+ outbound:=p.dial
+ if viaX{outbound=p.xray.dial}
+ selected := !viaX && (force || rules.Matches(host))
 	p.active.Add(1)
 	defer p.active.Add(-1)
 	p.total.Add(1)
-	if selected {
+	if selected || viaX {
 		p.selected.Add(1)
 	} else {
 		p.direct.Add(1)
 	}
 	if q.Method != http.MethodConnect {
 		// Plain HTTP is forwarded normally; no TLS exists to fragment.
-		tr := &http.Transport{DialContext: p.dial, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
+		tr := &http.Transport{DialContext: outbound, DisableKeepAlives: true, ResponseHeaderTimeout: 30 * time.Second}
 		defer tr.CloseIdleConnections()
 		req := q.Clone(q.Context())
 		req.RequestURI = ""
@@ -563,7 +568,7 @@ func (p *Proxy) serve(r *running, w http.ResponseWriter, q *http.Request, force 
 		p.down.Add(n)
 		return
 	}
-	upstream, e := p.dial(r.ctx, "tcp", addr)
+	upstream, e := outbound(r.ctx, "tcp", addr)
 	if e != nil {
 		p.errors.Add(1)
 		http.Error(w, "upstream unavailable", 502)

@@ -68,7 +68,7 @@ $('reset-strategy').addEventListener('click',async()=>{await routeCommand('actio
 
 $('reconnect-route').addEventListener('click',()=>routeCommand('action=reconnect','Telegram переподключится к выбранному маршруту'));
 
-function updateVPNLabels(){const vpn=!!native()?.openRules||desktopVPN;const general=currentMode==='general';$('general-setup').hidden=general&&vpn;$('vpn-description').hidden=!general||!vpn;if(general){$('mode-subtitle').textContent=vpn?'Локальный VPN':'Общий HTTP/HTTPS прокси';$('footer-mode').textContent=vpn?'Локальный VPN · TCP/UDP · TLS по правилам':'HTTP/HTTPS · локальный прокси, не VPN'}if(desktop){document.querySelectorAll('[data-proxy-mode=general]').forEach(b=>{if(b.firstChild?.nodeType===Node.TEXT_NODE)b.firstChild.nodeValue=desktopVPN?'Локальный VPN':'Общий прокси';const strong=b.querySelector('strong');if(strong)strong.textContent=desktopVPN?'Локальный VPN':'Общий прокси';const desc=b.querySelector('span');if(desc)desc.textContent=desktopVPN?'Сайты и приложения · IP не меняется':'HTTP/HTTPS для сайтов и приложений'})}}
+function updateVPNLabels(){const vpn=!!native()?.openRules||desktopVPN;const general=currentMode==='general';$('general-setup').hidden=general&&vpn;$('vpn-description').hidden=!general||!vpn;if(general){$('mode-subtitle').textContent=vpn?'Локальный VPN':'Общий HTTP/HTTPS прокси';$('footer-mode').textContent=vpn?'Локальный VPN · TCP/UDP · TLS по правилам':'HTTP/HTTPS · локальный прокси, не VPN'}if(desktop){document.querySelectorAll('[data-proxy-mode=general]').forEach(b=>{if(b.firstChild?.nodeType===Node.TEXT_NODE)b.firstChild.nodeValue=desktopVPN?'Локальный VPN':'Общий прокси';const strong=b.querySelector('strong');if(strong)strong.textContent=desktopVPN?'Локальный VPN':'Общий прокси';const desc=b.querySelector('span');if(desc)desc.textContent=desktopVPN?'Сайты и приложения · правила VPN':'HTTP/HTTPS для сайтов и приложений'})}}
 function setProxyMode(mode){
  if(currentMode===mode)return;
  const hadMode=!!currentMode;currentMode=mode;rulesLoaded=false;
@@ -152,3 +152,42 @@ async function saveStartup(event){
 }
 $('autostart').addEventListener('change',saveStartup);
 $('startup-tray').addEventListener('change',saveStartup);
+
+;(()=>{
+ const el=id=>document.getElementById('xr-'+id);
+ let busy=false;
+ async function run(Action,options={}){
+  if(busy)return;
+  busy=true;
+  const info=el('info');
+  info.textContent=Action==='get'?'Загрузка…':'Применяем…';
+  el('modal').querySelectorAll('button:not(#xr-close)').forEach(b=>b.disabled=true);
+  try{
+   const response=await fetch('api/xray',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify({Action,...options}),cache:'no-store'});
+   if(!response.ok)throw Error(await response.text());
+   const v=await response.json(), names=v.Names||[];
+   el('value').value='';
+   el('list').replaceChildren(...names.map((name,i)=>new Option(name,String(i))));
+   el('list').selectedIndex=v.Index;
+   el('profile').hidden=!names.length;
+   el('refresh').hidden=!v.Subscription;
+   el('add').open=!names.length;
+   el('groups').replaceChildren(...v.Services.map(service=>{
+    const row=document.createElement('label'), box=document.createElement('input');
+    row.className='menu-row';box.type='checkbox';box.value=service;box.checked=(v.Groups||[]).includes(service);
+    row.append(service,box);return row;
+   }));
+   info.textContent=(Action==='apply'?'Сохранено. ':'')+(names.length?'Выбран сервер · '+names[v.Index]:'Нет профиля. Пока действуют только локальные правила.');
+  }catch(e){info.textContent=e.message}
+  finally{busy=false;el('modal').querySelectorAll('button').forEach(b=>b.disabled=false)}
+ }
+ window.openXray=()=>{el('modal').hidden=false;document.body.classList.add('modal-open');el('close').focus();run('get')};
+ el('route').onclick=window.openXray;
+ el('settings').onclick=()=>{closeSettings();window.openXray()};
+ el('close').onclick=()=>{el('value').value='';el('modal').hidden=true;document.body.classList.remove('modal-open')};
+ el('import').onclick=()=>{const Value=el('value').value.trim();run(Value.startsWith('https://')?'subscribe':'key',{Value})};
+ el('refresh').onclick=()=>run('refresh');
+ el('clear').onclick=()=>run('clear');
+ el('apply').onclick=()=>run('apply',{Index:Math.max(0,el('list').selectedIndex),Groups:Array.from(el('groups').querySelectorAll('input:checked'),b=>b.value)});
+ el('modal').addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();el('close').click()}});
+})();

@@ -157,11 +157,25 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
   r.dns.relay(r.ctx,c,network=="tcp",p)
   return
  }
-	_, port, _ := net.SplitHostPort(address)
+	ip, port, _ := net.SplitHostPort(address)
 	var b *bufio.Reader
 	if network=="tcp" {
 		b=bufio.NewReaderSize(c,16389)
-		if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && p.telegram!=nil {
+		}
+ if p.xray.enabled(){
+  name:=r.dns.xcache.lookup(ip)
+  if b!=nil && (port=="443"||port=="8443"||name!=""){
+   if sni:=failedDialNameBuffered(c,b);sni!=""{name=sni}
+  }
+  if name==""{name=ip}
+  if p.xray.matches(name){
+   p.selected.Add(1)
+   p.relayXray(r,c,b,network,net.JoinHostPort(name,port))
+   return
+  }
+ }
+ if network=="tcp"{
+  if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && p.telegram!=nil {
 			if handled,err:=p.telegram.TryTransparent(r.ctx,c,b,address);handled {
 				p.selected.Add(1)
 				if err!=nil && r.ctx.Err()==nil && !errors.Is(err,io.EOF) && !errors.Is(err,net.ErrClosed) {p.telegramFailed.Add(1);p.recordError(fmt.Errorf("TUN Telegram WSS: %w",err))}
@@ -258,7 +272,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
       }
 					}
 					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
-     if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
+  if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
 					msg:=err.Error()
 					p.lastTCPTimeout.Store(&msg)
 				}
@@ -477,3 +491,25 @@ func (p *Proxy) ForwardTCP(c net.Conn, address string, force bool) {
 	p.tunnelSession(c, address, "tcp", force)
 }
 func (p *Proxy) ForwardUDP(c net.Conn, address string) { p.tunnelSession(c, address, "udp", false) }
+
+// Xray owns the transport. Never retry a selected connection on the local path.
+func(p *Proxy) relayXray(r *running,c net.Conn,b *bufio.Reader,network,address string){
+ ctx,cancel:=context.WithCancel(r.ctx);defer cancel()
+ remote,e:=p.xray.dial(ctx,network,address)
+ if e!=nil{if ctx.Err()==nil{p.recordError(errors.New("Xray: ошибка запуска исходящего соединения"))};return}
+ defer remote.Close()
+ if !r.add(remote){return};defer r.remove(remote)
+ if network=="udp"{
+  relayDatagrams(ctx,c,remote,time.Minute,func(n int64){p.up.Add(n)},func(n int64){p.down.Add(n)},nil)
+  return
+ }
+ done:=make(chan struct{})
+ go func(){
+  defer close(done)
+  n,_:=copyStream(c,remote);p.down.Add(n)
+  if n==0&&ctx.Err()==nil{p.recordError(fmt.Errorf("Xray: нет ответа от %s",address))}
+  c.Close()
+ }()
+ n,_:=copyStream(remote,b);p.up.Add(n)
+ cancel();remote.Close();<-done
+}
