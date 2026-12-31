@@ -37,7 +37,11 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 		n,err=io.ReadFull(c,first[:])
 		return first[:n],err,time.Since(began)
 	}
-	prefix,err,latency:=attempt(remote,choice,5*time.Second)
+	initialWait,retryWait:=5*time.Second,7*time.Second
+ // Bound the delay for small thumbnail requests. Other flows retain their
+ // normal timeouts, including the actual transfer after the first response.
+ if host=="i.ytimg.com" {initialWait,retryWait=3*time.Second,4*time.Second}
+ prefix,err,latency:=attempt(remote,choice,initialWait)
 	if len(prefix)>0 {
 		failed=prefix[0]!=22 && prefix[0]!=23
 		p.routes.report(host,choice,prefix[0]==22||prefix[0]==23,time.Now())
@@ -58,7 +62,19 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
  // address and existing fallback technique.
  var replacement net.Conn
  var target string
- if allowAlternate {replacement,target=r.httpsAlternative.connect(r.ctx,dial,host,original)}
+ if allowAlternate {
+  if spare:=r.httpsAlternative.takeSpare(host,original,addr,time.Now());spare!="" {
+   ctx,cancel:=context.WithTimeout(r.ctx,2*time.Second)
+   replacement,err=dial(ctx,"tcp",spare)
+   cancel()
+   if err!=nil {
+    if replacement!=nil {replacement.Close()}
+    replacement=nil
+    if r.ctx.Err()==nil {r.httpsAlternative.invalidate(host,original,spare)}
+   }
+   target=spare
+  }else{replacement,target=r.httpsAlternative.connect(r.ctx,dial,host,original)}
+ }
  if replacement!=nil {p.httpsRecovered.Add(1);addr=target}
  if replacement==nil {
   addr=original
@@ -72,7 +88,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 	p.tlsRetries.Add(1)
 	next:=p.routes.pick(host)
  if next==choice {next=nextTechnique(choice)}
-	prefix,err,latency=attempt(remote,next,7*time.Second)
+	prefix,err,latency=attempt(remote,next,retryWait)
 	if len(prefix)>0 {
 		if prefix[0]==22||prefix[0]==23 {
 			p.routes.confirmedFallback(host,choice,next,latency)

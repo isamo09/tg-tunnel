@@ -80,3 +80,18 @@ func TestYouTubeDNSBinding(t *testing.T) {
  a.confirm(host,"172.217.112.4:443","172.217.118.4:443",now)
  if a.preferred(host,"172.217.112.4:443",now)==""||a.preferred(host,"172.217.113.4:443",now)!="" {t.Fatal("cache escaped validated origin")}
 }
+
+func TestSpareIsScopedAndSingleUse(t *testing.T) {
+ var a httpsAlternatives
+ now:=time.Now()
+ host,original,winner:="i.ytimg.com","192.178.40.6:443","142.251.149.6:443"
+ ips:=[]netip.Addr{netip.MustParseAddr("142.251.149.6"),netip.MustParseAddr("142.251.144.6")}
+ a.saveSpare(host,original,winner,"443",ips,now)
+ if a.preferred(host,original,now)!="" || a.takeSpare("t.me",original,winner,now)!="" || a.takeSpare(host,winner,original,now)!="" {t.Fatal("unconfirmed DNS answer escaped its scope")}
+ if a.takeSpare(host,original,winner,now)!="142.251.144.6:443"||a.takeSpare(host,original,winner,now)!="" {t.Fatal("expected exactly one spare")}
+ a.saveSpare(host,original,winner,"443",ips,now)
+ if a.takeSpare(host,original,winner,now.Add(9*time.Second))!="" {t.Fatal("expired spare used")}
+ a.saveSpare(host,original,winner,"443",ips,now)
+ a.invalidate(host,original,"142.251.144.6:443")
+ if a.takeSpare(host,original,winner,now)!="" {t.Fatal("failed spare selected")}
+}

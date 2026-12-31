@@ -87,7 +87,7 @@ func failedDialName(c net.Conn) string {
 }
 
 // A client can advertise GREASE ECH alongside its normal visible name.
-// Only recognize specific YouTube services, never generic ECH cover names.
+// Only recognize specific public services, never generic ECH cover names.
 // For these hosts connect also validates the original IP against DNS.
 func youtubeEndpoint(name string) bool {
  for _, suffix := range []string{"youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com", "googlevideo.com", "ytimg.com", "yt3.ggpht.com", "youtube-nocookie.com"} {
@@ -96,10 +96,16 @@ func youtubeEndpoint(name string) bool {
  return false
 }
 
+// Only use a visible service name with ECH for address selection if the
+// resolver also binds the original IP to that name. Never infer a DC from it.
+func boundServiceName(name string) bool {
+ return youtubeEndpoint(name) || name=="t.me" || name=="www.t.me" || name=="telegram.me" || name=="telegram.org"
+}
+
 func routingName(hello []byte) string {
  raw,_,ech:=clientHelloInfo(hello)
  name:=strings.ToLower(raw)
- if !validDomain(name) || net.ParseIP(name)!=nil || (ech && !youtubeEndpoint(name)) {return ""}
+ if !validDomain(name) || net.ParseIP(name)!=nil || (ech && !boundServiceName(name)) {return ""}
  return name
 }
 
@@ -219,7 +225,14 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					p.tcpDialTimeouts.Add(1)
 					r.dialBackoff.timeout(address,time.Now())
 					if port=="443" {
-						if failedHost!="" {err=fmt.Errorf("%s: %w",failedHost,err)}
+						if failedHost!="" {
+       err=fmt.Errorf("%s: %w",failedHost,err)
+       // Remember TCP failures too, so the next connection can look up
+       // a verified alternative before waiting another eight seconds.
+       if boundServiceName(failedHost)&&(force||rules.Matches(failedHost)) {
+        r.httpsAlternative.invalidate(failedHost,address,address)
+       }
+      }
 					}
 					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
      if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
@@ -229,7 +242,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			}
 			if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
      r.dialBackoff.refused(address,time.Now())
-     if port=="853" {err=fmt.Errorf("%w; DNS-over-TLS endpoint refused connection (encrypted DNS is not downgraded; check Android Private DNS or the network DNS settings)",err)}
+     if port=="853" {err=fmt.Errorf("%w; сервер отклонил DNS-over-TLS. Проверьте настройки частного DNS. Переход на открытый DNS отключён",err)}
     }
     if port == "53" || port == "853" {
     p.recordDNSError(err)

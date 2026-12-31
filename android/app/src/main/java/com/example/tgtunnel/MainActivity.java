@@ -325,6 +325,25 @@ public final class MainActivity extends Activity {
         LinearLayout settingsWrapper=new LinearLayout(this);settingsWrapper.setOrientation(1);ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(c);settingsWrapper.addView(settingsScroll);Dialog dialog=styledDialog(settingsWrapper,false);TextView close=button("Закрыть",false);
         LinearLayout notificationRow=settingsRow("Расширенное уведомление","Кнопки TG, VPN и выхода в уведомлении службы. На Android 14 и новее панель можно смахнуть.");
         Switch notification=settingsSwitch(modePrefs.getBoolean("rich_notification",true));notificationRow.addView(notification);addSettingsRow(c,notificationRow);notificationRow.setOnClickListener(v->notification.toggle());notification.setOnCheckedChangeListener((b,on)->modePrefs.edit().putBoolean("rich_notification",on).apply());
+        LinearLayout pin=settingsRow("Закрепить lanNet в шторке","Плитка показывает состояние VPN и TG и открывает управление. Она остаётся после очистки уведомлений.");
+        pin.addView(text("＋",22,MUTED,true));
+        addSettingsRow(c,pin);
+        pin.setOnClickListener(v->{
+            if(Build.VERSION.SDK_INT>=33){
+                try{
+                    getSystemService(android.app.StatusBarManager.class).requestAddTileService(
+                        new ComponentName(this,LanNetTile.class),"lanNet",
+                        android.graphics.drawable.Icon.createWithResource(this,R.drawable.ic_tunnel_notification),
+                        getMainExecutor(),result->{
+                            String msg=result==android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED?"Плитка добавлена":
+                                result==android.app.StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED?"Плитка уже добавлена":"Добавьте lanNet через редактирование шторки";
+                            Toast.makeText(this,msg,Toast.LENGTH_SHORT).show();
+                        });
+                    return;
+                }catch(RuntimeException ignored){}
+            }
+            Toast.makeText(this,"Откройте шторку → Изменить → перетащите lanNet в быстрые настройки",Toast.LENGTH_LONG).show();
+        });
         LinearLayout notificationSystem=settingsRow("Системные уведомления","Управление показом уведомлений в Android");notificationSystem.addView(text("›",24,MUTED,true));addSettingsRow(c,notificationSystem);notificationSystem.setOnClickListener(v->{try{startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));}catch(Exception e){Toast.makeText(this,"Откройте настройки уведомлений Android",Toast.LENGTH_SHORT).show();}});
         if(!prefs.getBoolean("debug",false)){c.addView(text("Включите Debug в меню для настройки портов.",14,MUTED,false));c.addView(close);close.setOnClickListener(v->dialog.dismiss());dialog.show();return;}
         c.addView(text("Порты (0 — автоматически). Применятся после выхода из службы и её нового запуска.",14,MUTED,false));

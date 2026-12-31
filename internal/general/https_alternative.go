@@ -18,6 +18,7 @@ type httpsAlternatives struct {
 	next map[string]time.Time
 	good map[string]cachedAlternative
 	failed map[string]time.Time
+ spare map[string]cachedAlternative
 }
 type cachedAlternative struct {address string; until time.Time}
 func hostFamilyKey(host,address string) string {
@@ -65,6 +66,34 @@ func (a *httpsAlternatives) candidates(host,port string,original netip.Addr,ips 
  return out
 }
 
+// Keep one unused answer for the elected TLS retry. A fresh TCP dial
+// alone is not a successful TLS route. Never publish this as a preferred IP.
+func (a *httpsAlternatives) saveSpare(host,original,winner,port string,ips []netip.Addr,now time.Time) {
+ if !boundServiceName(host) {return}
+ key:=host+"|"+original
+ a.mu.Lock()
+ defer a.mu.Unlock()
+ delete(a.spare,key)
+ for _,ip:=range ips {
+  target:=net.JoinHostPort(ip.String(),port)
+  if target==winner||target==original||now.Before(a.failed[host+"|"+target]) {continue}
+  if a.spare==nil {a.spare=make(map[string]cachedAlternative)}
+  if len(a.spare)>=256 {for k:=range a.spare {delete(a.spare,k);break}}
+  a.spare[key]=cachedAlternative{target,now.Add(8*time.Second)}
+  return
+ }
+}
+
+func (a *httpsAlternatives) takeSpare(host,original,failed string,now time.Time) string {
+ a.mu.Lock()
+ defer a.mu.Unlock()
+ key:=host+"|"+original
+ v:=a.spare[key]
+ delete(a.spare,key)
+ if v.address==failed||!now.Before(v.until)||now.Before(a.failed[host+"|"+v.address]) {return ""}
+ return v.address
+}
+
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
 	dest,port,e:=net.SplitHostPort(address)
 	if e!=nil{return nil,""}
@@ -75,7 +104,7 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	a.mu.Lock()
 	if a.next==nil {a.next=make(map[string]time.Time);a.good=make(map[string]cachedAlternative)}
 	cached:=a.good[key]
- if !youtubeEndpoint(host) && !now.Before(cached.until) {cached=a.good[hostFamilyKey(host,address)]}
+ if !boundServiceName(host) && !now.Before(cached.until) {cached=a.good[hostFamilyKey(host,address)]}
  if now.Before(cached.until)&&cached.address!=address {
 		a.mu.Unlock()
 		attempt,done:=context.WithTimeout(ctx,2*time.Second)
@@ -93,7 +122,7 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	if now.Before(a.next[key]){a.mu.Unlock();return nil,""}
 	if len(a.next)>=256 {for k:=range a.next {delete(a.next,k);delete(a.good,k);break}}
 	cooldown:=10*time.Second
- if youtubeEndpoint(host) {cooldown=3*time.Second}
+ if boundServiceName(host) {cooldown=3*time.Second}
  a.next[key]=now.Add(cooldown)
  a.mu.Unlock()
  query,cancel:=context.WithTimeout(ctx,2*time.Second)
@@ -102,7 +131,7 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 	ips,e:=net.DefaultResolver.LookupNetIP(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
- if youtubeEndpoint(host) && !dnsContainsOrigin(original,ips) {return nil,""}
+ if boundServiceName(host) && !dnsContainsOrigin(original,ips) {return nil,""}
  candidates:=a.candidates(host,port,original,ips,time.Now())
  type outcome struct{c net.Conn;address string}
  results:=make(chan outcome,len(candidates))
@@ -117,6 +146,7 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
   if res.c==nil{continue}
   done()
   go func(n int){for i:=0;i<n;i++{if o:=<-results;o.c!=nil{o.c.Close()}}}(remaining-1)
+  a.saveSpare(host,address,res.address,port,candidates,time.Now())
   return res.c,res.address
  }
 	return nil,""
@@ -140,7 +170,7 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
   if len(a.good)>=512 {for k:=range a.good{delete(a.good,k);break}}
   candidate:=cachedAlternative{address:target,until:now.Add(30*time.Second)}
   a.good[key]=candidate
-  if !youtubeEndpoint(host) {a.good[family]=candidate}
+  if !boundServiceName(host) {a.good[family]=candidate}
  }
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
@@ -157,7 +187,7 @@ func (a *httpsAlternatives) invalidate(host,original,target string) {
 func (a *httpsAlternatives) preferred(host,original string,now time.Time) string {
  a.mu.Lock();defer a.mu.Unlock()
  candidate:=a.good[host+"|"+original]
- if !youtubeEndpoint(host) && !now.Before(candidate.until){candidate=a.good[hostFamilyKey(host,original)]}
+ if !boundServiceName(host) && !now.Before(candidate.until){candidate=a.good[hostFamilyKey(host,original)]}
  if now.Before(candidate.until)&&candidate.address!=original{return candidate.address}
  return ""
 }

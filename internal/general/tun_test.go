@@ -294,3 +294,12 @@ func failedDialNameBufferedForTest(record []byte) string {
  go a.Write(record)
  return failedDialName(b)
 }
+
+func TestTelegramHTTPSWithECH(t *testing.T) {
+ for _,host:=range []string{"t.me","www.t.me","telegram.org","telegram.me"} {
+  if got:=failedDialNameBufferedForTest(helloWithECH(t,host));got!=host {t.Fatalf("missing HTTPS name %s: %q",host,got)}
+ }
+ for _,host:=range []string{"t.me.example.org","nottelegram.org","cloudflare-ech.com"} {
+  if got:=routingName(helloWithECH(t,host));got!="" {t.Fatalf("accepted unrelated name %q",got)}
+ }
+}
