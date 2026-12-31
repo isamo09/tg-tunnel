@@ -27,7 +27,7 @@ type Device interface {
 	Write([]byte) (int, error)
 	Close() error
 }
-type Match func(source string, sourcePort int, destination string, destinationPort int) bool
+type Match func(source string, sourcePort int, destination string, destinationPort int, protocol int) int
 
 type handler struct {
 	p     *general.Proxy
@@ -38,13 +38,19 @@ func (h handler) HandleTCP(c adapter.TCPConn) {
 	id := *c.ID()
 	go func() {
 		dst := id.LocalAddress.String()
-		force := h.match != nil && h.match(id.RemoteAddress.String(), int(id.RemotePort), dst, int(id.LocalPort))
-		h.p.ForwardTCP(c, net.JoinHostPort(dst, strconv.Itoa(int(id.LocalPort))), force)
+		route:=0
+  if h.match!=nil{route=h.match(id.RemoteAddress.String(),int(id.RemotePort),dst,int(id.LocalPort),6)}
+  h.p.ForwardApp(c,net.JoinHostPort(dst,strconv.Itoa(int(id.LocalPort))),"tcp",route)
 	}()
 }
 func (h handler) HandleUDP(c adapter.UDPConn) {
 	id := *c.ID()
-	go h.p.ForwardUDP(c, net.JoinHostPort(id.LocalAddress.String(), strconv.Itoa(int(id.LocalPort))))
+	go func(){
+  dst:=id.LocalAddress.String()
+  route:=0
+  if h.match!=nil{route=h.match(id.RemoteAddress.String(),int(id.RemotePort),dst,int(id.LocalPort),17)}
+  h.p.ForwardApp(c,net.JoinHostPort(dst,strconv.Itoa(int(id.LocalPort))),"udp",route)
+ }()
 }
 
 type Session struct {

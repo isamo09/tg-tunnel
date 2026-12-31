@@ -9,7 +9,7 @@ import (
 
 // AppMatcher is implemented by Android's active VPN service.
 type AppMatcher interface {
-	MatchApp(source string, sourcePort int, destination string, destinationPort int) bool
+	MatchApp(source string, sourcePort int, destination string, destinationPort int,protocol int) int
 }
 
 var vpnMu sync.Mutex

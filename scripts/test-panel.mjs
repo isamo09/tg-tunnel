@@ -62,6 +62,8 @@ try{
  await evalJS("document.getElementById('modal-close').click();document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=general]').click()");
  let generalReady=false;for(let i=0;i<60&&!generalReady;i++){generalReady=await evalJS("document.body.classList.contains('general-mode') && !!document.querySelector('[data-group]')");if(!generalReady)await sleep(100)}
  assert.ok(generalReady,'general mode failed');
+ assert.equal(await evalJS(`(()=>{const b=document.querySelector('[data-group="ChatGPT"]');let seq=b.dataset.route;for(let i=0;i<3;i++){b.click();seq+=b.dataset.route}return seq})()`),'2012');
+ assert.equal(await evalJS("!!document.getElementById('xr-groups')"),false);
  assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),true);
  await evalJS("document.getElementById('vpn-help-toggle').click()");
  assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),false);

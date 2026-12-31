@@ -9,6 +9,7 @@ import (
  "net"
  "net/http"
  "net/url"
+ "fmt"
  "os"
  "path/filepath"
  "strings"
@@ -21,12 +22,12 @@ import (
 )
 
 var aiGroups=[]Group{
- {"ChatGPT",[]string{"chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com"},nil},
- {"Claude",[]string{"claude.ai","claude.com","anthropic.com","claudeusercontent.com"},nil},
- {"Grok",[]string{"grok.com","x.ai"},nil},
- {"Gemini",[]string{"gemini.google.com","aistudio.google.com","generativelanguage.googleapis.com"},nil},
- {"Perplexity",[]string{"perplexity.ai"},nil},
- {"DeepSeek",[]string{"deepseek.com"},nil},
+ {"ChatGPT",[]string{"chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com"},[]string{"com.openai.chatgpt"}},
+ {"Claude",[]string{"claude.ai","claude.com","anthropic.com","claudeusercontent.com"},[]string{"com.anthropic.claude"}},
+ {"Grok",[]string{"grok.com","x.ai"},[]string{"ai.x.grok"}},
+ {"Gemini",[]string{"gemini.google.com","aistudio.google.com","generativelanguage.googleapis.com"},[]string{"com.google.android.apps.bard"}},
+ {"Perplexity",[]string{"perplexity.ai"},[]string{"ai.perplexity.app.android"}},
+ {"DeepSeek",[]string{"deepseek.com"},[]string{"com.deepseek.chat"}},
 }
 type xSettings struct{
  Keys []string
@@ -34,8 +35,8 @@ type xSettings struct{
  Subscription string
  Groups []string
 }
-type XRequest struct{Action,Value string; Index int; Groups []string}
-type XView struct{Names,Groups,Services []string; Index int; Subscription bool}
+type XRequest struct{Action,Value string; Index int}
+type XView struct{Names,Details []string; Index int; Subscription bool}
 type xRouter struct{
  update,mu sync.Mutex
  cfg xSettings
@@ -100,7 +101,7 @@ func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
  x.update.Lock();defer x.update.Unlock()
  x.mu.Lock();cfg:=x.cfg;x.mu.Unlock()
  v:=XView{}
- for _,g:=range append(aiGroups[:len(aiGroups):len(aiGroups)],Presets...){v.Services=append(v.Services,g.Name)}
+
  switch r.Action{
  case "get":
  case "clear":cfg=xSettings{Groups:cfg.Groups}
@@ -120,8 +121,7 @@ func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
   cfg.Keys=keys;cfg.Subscription=link;cfg.Index=idx
  case "apply":
   if r.Index<0||r.Index>=max(1,len(cfg.Keys)){return v,invalidKey}
-  cfg.Index=r.Index;cfg.Groups=[]string{}
-  for _,name:=range v.Services{if contains(r.Groups,name){cfg.Groups=append(cfg.Groups,name)}}
+  cfg.Index=r.Index
  default:return v,errors.New("Неизвестная команда")
  }
  if r.Action!="get"{
@@ -129,20 +129,35 @@ func (p *Proxy) ConfigureXray(ctx context.Context,r XRequest)(XView,error){
   x.mu.Lock();old:=x.engine;x.engine=nil;x.cfg=cfg;x.mu.Unlock()
   if old!=nil{old.Close()}
  }
- for _,key:=range cfg.Keys{_,name,_:=xConfig(key);v.Names=append(v.Names,name)}
- v.Index=cfg.Index;v.Groups=cfg.Groups;v.Subscription=cfg.Subscription!=""
+ for _,key:=range cfg.Keys{
+  _,name,_:=xConfig(key);v.Names=append(v.Names,name)
+  u,_:=url.Parse(key);params:=u.Query()
+  transport:=params.Get("type");if transport==""||transport=="raw"{transport="tcp"}
+  sni:=params.Get("sni");if sni==""{sni=u.Hostname()}
+  detail:=fmt.Sprintf("VLESS · %s · %s\n%s\nSNI · %s",strings.ToUpper(transport),strings.ToUpper(params.Get("security")),u.Host,sni)
+  if flow:=params.Get("flow");flow!=""{detail+="\nFlow · "+flow}
+  v.Details=append(v.Details,detail)
+ }
+ v.Index=cfg.Index;v.Subscription=cfg.Subscription!=""
  return v,nil
 }
+// Migrate the old separate Xray selection once. An explicit empty list stays empty.
+func(p *Proxy) MergeXrayRules(r Rules)(Rules,error){
+ if r.XrayGroups==nil{
+  p.xray.mu.Lock();r.XrayGroups=append([]string{},p.xray.cfg.Groups...);p.xray.mu.Unlock()
+ }
+ return Normalize(r)
+}
+
+func (x *xRouter) configured()bool{x.mu.Lock();defer x.mu.Unlock();return len(x.cfg.Keys)>0}
 func (x *xRouter) enabled()bool{x.mu.Lock();defer x.mu.Unlock();return len(x.cfg.Keys)>0&&len(x.cfg.Groups)>0}
 func (x *xRouter) matches(host string)bool{
  x.mu.Lock();defer x.mu.Unlock()
  if len(x.cfg.Keys)==0{return false}
  host=strings.ToLower(strings.TrimSuffix(host,"."))
- for _,groups:=range [][]Group{aiGroups,Presets}{
-  for _,g:=range groups{
+ for _,g:=range Presets{
    if !contains(x.cfg.Groups,g.Name){continue}
    for _,domain:=range g.Domains{if match(host,domain){return true}}
-  }
  }
  return false
 }

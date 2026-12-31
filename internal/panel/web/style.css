@@ -62,8 +62,16 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 #xr-modal{z-index:60}
 #xr-modal .modal-card{overflow:auto;max-height:88vh;overscroll-behavior:contain}
 #xr-modal summary,#xr-info{color:#d5bafa;cursor:pointer;overflow-wrap:anywhere}
-#xr-modal details,#xr-groups{margin:14px 0;padding:12px;background:#141a25;border-radius:16px}
+#xr-modal details{margin:14px 0;padding:12px;background:#141a25;border-radius:16px}
 #xr-modal select,#xr-value{display:block;width:100%;min-width:0;background:#111720;color:#eef2fa;border:1px solid #485266;border-radius:12px;padding:12px;font:inherit;margin:10px 0}
 #xr-modal input[type=checkbox]{accent-color:#cea8f7}
 #xr-apply{position:sticky;bottom:0;background:#d1b3fa;color:#271c38}
-#xr-route,#xr-settings{margin-bottom:12px;color:#dabdfc}
+#xr-settings{margin-bottom:12px;color:#dabdfc}
+
+#xr-details{white-space:pre-line;overflow-wrap:anywhere;line-height:1.55;padding:14px;background:#111720;border-radius:14px}
+#preset-groups .preset-row{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:6px;min-height:70px;text-align:left;padding:12px;white-space:normal}
+#preset-groups .preset-row small{margin:0;color:#a8b2c2;font-size:13px}
+#preset-groups [data-route="1"] small{color:#9be3cc}
+#preset-groups [data-route="2"] small{color:#d5bafa}
+#preset-groups [data-route="2"]{border-color:#8566a8;background:#2c223c}
+#preset-groups [data-route="1"]{border-color:#407062;background:#1a302f}

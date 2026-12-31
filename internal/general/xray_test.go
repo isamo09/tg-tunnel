@@ -38,7 +38,9 @@ func TestXrayProfile(t *testing.T){
  for _,host:=range []string{"chatgpt.com","api.openai.com","CLAUDE.AI.","grok.com"}{if !q.xray.matches(host){t.Fatal(host)}}
  if q.xray.matches("notchatgpt.com")||q.xray.matches("grok.com.example.org"){t.Fatal("overmatch")}
  if _,e=q.ConfigureXray(ctx,XRequest{Action:"key",Value:"vless://bad"});e==nil||!q.xray.matches("grok.com"){t.Fatal("lost profile")}
- if _,e=q.ConfigureXray(ctx,XRequest{Action:"apply",Groups:[]string{"YouTube"}});e!=nil||!q.xray.matches("i.ytimg.com")||q.xray.matches("chatgpt.com"){t.Fatal("routes")}
+ if len(v.Details)!=1||!strings.Contains(v.Details[0],"vpn.example.org:443"){t.Fatal("missing server details")}
+ if e=q.SetRules(Rules{Technique:"auto",XrayGroups:[]string{"YouTube"}});e!=nil{t.Fatal(e)}
+ if _,e=q.ConfigureXray(ctx,XRequest{Action:"apply"});e!=nil||!q.xray.matches("i.ytimg.com")||q.xray.matches("chatgpt.com"){t.Fatal("routes")}
 }
 func TestXrayTunnelNoDirectDial(t *testing.T){
  l,e:=net.Listen("tcp","127.0.0.1:0");if e!=nil{t.Fatal(e)};defer l.Close()
@@ -65,4 +67,28 @@ func TestXrayTunnelNoDirectDial(t *testing.T){
  }})
  err:=listener.Handshake()
  if outer!="server.example.org"||direct.Load(){t.Fatalf("outer SNI %q, direct %v, handshake: %v",outer,direct.Load(),err)}
+}
+
+func TestThreeWayMigration(t *testing.T){
+ var p Proxy
+ if e:=p.LoadXray("");e!=nil{t.Fatal(e)}
+ old:=Defaults()
+ old.Groups=append(old.Groups,"ChatGPT")
+ r,e:=p.MergeXrayRules(old)
+ if e!=nil||contains(r.Groups,"ChatGPT")||!contains(r.XrayGroups,"ChatGPT"){t.Fatal("ambiguous migration",e)}
+ if e=p.SetRules(r);e!=nil{t.Fatal(e)}
+ if p.AppRoute("com.openai.chatgpt")!=2||p.AppRoute("org.telegram.messenger")!=1||p.AppRoute("unknown")!=0{t.Fatal("app route")}
+ r.XrayGroups=[]string{}
+ r,e=p.MergeXrayRules(r)
+ if e!=nil||r.XrayGroups==nil||len(r.XrayGroups)!=0{t.Fatal("cleared routes restored")}
+ if e=p.SetRules(r);e!=nil||p.AppRoute("com.openai.chatgpt")!=0{t.Fatal("direct route")}
+}
+
+func TestServerSwitchPreservesRoutes(t *testing.T){
+ var p Proxy
+ p.xray.cfg=xSettings{Subscription:"https://example.org/private",Keys:[]string{sampleX+"one.example.org:443?security=tls#A",sampleX+"two.example.org:443?security=tls#B"},Groups:[]string{"Claude"}}
+ v,e:=p.ConfigureXray(context.Background(),XRequest{Action:"apply",Index:1})
+ if e!=nil||!v.Subscription||len(v.Names)!=2||v.Index!=1||!p.xray.matches("claude.ai"){t.Fatal("switch",e)}
+ b,_:=json.Marshal(v)
+ if strings.Contains(string(b),"private")||strings.Contains(string(b),"11111111"){t.Fatal("secret in profile view")}
 }

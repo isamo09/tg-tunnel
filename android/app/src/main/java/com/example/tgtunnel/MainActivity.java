@@ -121,6 +121,22 @@ public final class MainActivity extends Activity {
         final String pkg,label;final android.graphics.drawable.Drawable icon;
         AppEntry(String p,String l,android.graphics.drawable.Drawable i){pkg=p;label=l;icon=i;}
     }
+    private TextView routeChoice(String name,int route,java.util.function.IntConsumer change){
+        TextView choice=text("",15,TEXT,true);
+        choice.setGravity(Gravity.CENTER_VERTICAL);choice.setMinHeight(dp(54));
+        choice.setPadding(dp(10),dp(8),dp(6),dp(8));
+        String[] states={"☐  Напрямую","☑  Обфускация","◆  VPN · Xray"};
+        int[] colors={MUTED,0xff9be3cc,PURPLE};
+        java.util.function.IntConsumer render=state->{
+            choice.setTag(state);
+            choice.setText(name+"\n"+states[state]);
+            choice.setTextColor(colors[state]);
+            choice.setContentDescription(name+", "+states[state].substring(3)+". Нажмите для смены маршрута");
+        };
+        render.accept(route);
+        choice.setOnClickListener(v->{int next=((Integer)v.getTag()+1)%3;render.accept(next);change.accept(next);});
+        return choice;
+    }
     private void rulesScreen(){
         if(!isGeneral()||rulesLoading||isDestroyed())return;
         rulesLoading=true;
@@ -152,14 +168,18 @@ public final class MainActivity extends Activity {
             JSONObject rules=data.getJSONObject("rules");JSONArray presets=data.getJSONArray("presets");
             LinearLayout screen=new LinearLayout(this);screen.setOrientation(1);screen.setBackgroundColor(BG);screen.setPadding(dp(16),dp(16),dp(16),dp(16));
             if(Build.VERSION.SDK_INT>=35)screen.setOnApplyWindowInsetsListener((v,i)->{android.graphics.Insets a=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());v.setPadding(dp(16)+a.left,dp(16)+a.top,dp(16)+a.right,dp(16)+a.bottom);return i;});
-            LinearLayout head=new LinearLayout(this);head.setGravity(Gravity.CENTER_VERTICAL);TextView title=text("Маршрутизация",23,TEXT,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView close=button("×",false);head.addView(close);screen.addView(head);
+            LinearLayout head=new LinearLayout(this);head.setGravity(Gravity.CENTER_VERTICAL);TextView title=text("Приложения и сайты",21,TEXT,true);head.addView(title,new LinearLayout.LayoutParams(0,-2,1));TextView close=button("×",false);head.addView(close);screen.addView(head);
             Dialog dialog=styledDialog(screen,true);close.setOnClickListener(v->dialog.dismiss());
             ScrollView scroll=new ScrollView(this);LinearLayout body=new LinearLayout(this);body.setOrientation(1);body.setPadding(0,dp(14),0,dp(14));scroll.addView(body);screen.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
             CheckBox allTraffic=checkbox("Обрабатывать весь трафик",rules.optBoolean("allTraffic",false));body.addView(allTraffic);body.addView(text("Обработка TLS для всех адресов. Остальные протоколы без изменения. Выбор сервисов и приложений сохраняется.",13,MUTED,false));HashSet<String> selectedGroups=new HashSet<>();JSONArray groups=rules.getJSONArray("groups");for(int i=0;i<groups.length();i++)selectedGroups.add(groups.getString(i));
             LinearLayout targetSelection=new LinearLayout(this);targetSelection.setOrientation(1);body.addView(targetSelection);
+            Set<String> vpnGroups=new HashSet<>();
+            JSONArray vpnRules=rules.optJSONArray("xrayGroups");
+            if(vpnRules!=null)for(int i=0;i<vpnRules.length();i++)vpnGroups.add(vpnRules.getString(i));
+            targetSelection.addView(text("Нажмите на строку для смены маршрута. ☐ Напрямую → ☑ Обфускация → ◆ VPN. Без профиля Xray действуют локальные правила.",14,MUTED,false));
             LinearLayout serviceList=new LinearLayout(this);serviceList.setOrientation(1);serviceList.setVisibility(View.GONE);
-            TextView serviceToggle=button("Сервисы · "+selectedGroups.size()+" / "+presets.length()+"  ▾",false);targetSelection.addView(serviceToggle);targetSelection.addView(serviceList);
-            Runnable updateServiceTitle=()->serviceToggle.setText("Сервисы · "+selectedGroups.size()+" / "+presets.length()+(serviceList.getVisibility()==View.VISIBLE?"  ▴":"  ▾"));
+            TextView serviceToggle=button("Сервисы · "+(selectedGroups.size()+vpnGroups.size())+" / "+presets.length()+"  ▾",false);targetSelection.addView(serviceToggle);targetSelection.addView(serviceList);
+            Runnable updateServiceTitle=()->serviceToggle.setText("Сервисы · "+(selectedGroups.size()+vpnGroups.size())+" / "+presets.length()+(serviceList.getVisibility()==View.VISIBLE?"  ▴":"  ▾"));
             serviceToggle.setOnClickListener(v->{serviceList.setVisibility(serviceList.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);updateServiceTitle.run();});
             Map<String,Set<String>> presetApps=new HashMap<>();
             final Runnable[] refreshApps={()->{}};
@@ -168,8 +188,12 @@ public final class MainActivity extends Activity {
                 Set<String> ids=new HashSet<>();JSONArray packages=preset.optJSONArray("packages");
                 if(packages!=null)for(int j=0;j<packages.length();j++)ids.add(packages.getString(j));
                 presetApps.put(name,ids);
-                CheckBox cb=checkbox(name,selectedGroups.contains(name));serviceList.addView(cb);
-                cb.setOnCheckedChangeListener((b,on)->{if(on)selectedGroups.add(name);else selectedGroups.remove(name);updateServiceTitle.run();refreshApps[0].run();});
+                serviceList.addView(routeChoice(name,vpnGroups.contains(name)?2:selectedGroups.contains(name)?1:0,state->{
+                    selectedGroups.remove(name);vpnGroups.remove(name);
+                    if(state==1)selectedGroups.add(name);
+                    if(state==2)vpnGroups.add(name);
+                    updateServiceTitle.run();refreshApps[0].run();
+                }));
             }
             targetSelection.addView(text("Домены и IP",18,PURPLE,true));targetSelection.addView(text("Домен, *.example.org, IP или CIDR",13,MUTED,false));
             ArrayList<String> custom=new ArrayList<>();JSONArray old=rules.getJSONArray("custom");for(int i=0;i<old.length();i++)custom.add(old.getString(i));
@@ -180,11 +204,19 @@ public final class MainActivity extends Activity {
             body.addView(text("Необязательный тест для YouTube и браузеров: отклоняет публичный UDP/443, чтобы приложения могли перейти на HTTPS/TCP. Остальные UDP-порты и локальная сеть не меняются. Не все приложения поддерживают такой переход.",13,MUTED,false));
             body.addView(text("Обработка TLS",18,PURPLE,true));RadioGroup tech=new RadioGroup(this);String[] codes={"auto","records","split","records+split","direct"},names={"Автоматический подбор","Разделение TLS-записи","Разделение TCP-записи","TLS + TCP-разделение","Без обработки"};for(int i=0;i<codes.length;i++){RadioButton b=new RadioButton(this);b.setId(View.generateViewId());b.setTextColor(TEXT);b.setButtonTintList(ColorStateList.valueOf(PURPLE));b.setText(names[i]);b.setTag(codes[i]);tech.addView(b);if(codes[i].equals(rules.optString("technique")))tech.check(b.getId());}body.addView(tech);
             LinearLayout appSelection=new LinearLayout(this);appSelection.setOrientation(1);body.addView(appSelection);
-            appSelection.addView(text("Установленные приложения",18,PURPLE,true));appSelection.addView(text(Build.VERSION.SDK_INT>=29?"Приложения выбранных сервисов отмечаются автоматически. Галочки можно изменить вручную. Обработка только TLS; остальные соединения идут напрямую.":"Выбор приложений требует Android 10; правила доменов работают отдельно.",13,MUTED,false));
+            appSelection.addView(text("Установленные приложения",18,PURPLE,true));appSelection.addView(text(Build.VERSION.SDK_INT>=29?"Приложения наследуют маршрут сервиса. Ручной выбор важнее. Удерживайте строку, чтобы вернуть автоматический выбор. Для остальных приложений действуют правила сайтов.":"Выбор приложений требует Android 10; правила доменов работают отдельно.",13,MUTED,false));
             Set<String> selectedApps=new HashSet<>(modePrefs.getStringSet("apps",Collections.emptySet()));
             Set<String> excludedApps=new HashSet<>(modePrefs.getStringSet("apps_excluded",Collections.emptySet()));
-            java.util.function.Predicate<String> automatic=pkg->{for(String group:selectedGroups){Set<String> ids=presetApps.get(group);if(ids!=null&&ids.contains(pkg))return true;}return false;};
-            java.util.function.Predicate<String> checkedApp=pkg->!excludedApps.contains(pkg)&&(selectedApps.contains(pkg)||automatic.test(pkg));
+            Set<String> vpnApps=new HashSet<>(modePrefs.getStringSet("apps_xray",Collections.emptySet()));
+            java.util.function.ToIntFunction<String> appState=pkg->{
+                if(vpnApps.contains(pkg))return 2;
+                if(selectedApps.contains(pkg))return 1;
+                if(excludedApps.contains(pkg))return 0;
+                for(String group:vpnGroups)if(presetApps.getOrDefault(group,Collections.emptySet()).contains(pkg))return 2;
+                for(String group:selectedGroups)if(presetApps.getOrDefault(group,Collections.emptySet()).contains(pkg))return 1;
+                return 0;
+            };
+            java.util.function.Predicate<String> checkedApp=pkg->appState.applyAsInt(pkg)!=0;
             EditText search=new EditText(this);search.setSingleLine(true);search.setTextColor(TEXT);search.setHintTextColor(MUTED);search.setHint("Поиск приложения");appSelection.addView(search);
             ListView apps=new ListView(this);apps.setNestedScrollingEnabled(true);appSelection.addView(apps,lp(-1,dp(320)));
             ArrayList<AppEntry> filtered=new ArrayList<>(found);
@@ -197,14 +229,26 @@ public final class MainActivity extends Activity {
                 public View getView(int p,View old,android.view.ViewGroup parent){
                     AppEntry info=filtered.get(p);LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);
                     ImageView icon=new ImageView(MainActivity.this);icon.setImageDrawable(info.icon);row.addView(icon,lp(dp(36),dp(36)));
-                    CheckBox b=checkbox(info.label+"\n"+info.pkg,checkedApp.test(info.pkg));b.setEnabled(Build.VERSION.SDK_INT>=29);row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
-                    b.setOnCheckedChangeListener((v,on)->{if(on){excludedApps.remove(info.pkg);if(!automatic.test(info.pkg))selectedApps.add(info.pkg);}else{selectedApps.remove(info.pkg);if(automatic.test(info.pkg))excludedApps.add(info.pkg);}filtered.sort(appOrder);notifyDataSetChanged();if(on)apps.smoothScrollToPosition(0);});row.setOnClickListener(v->{if(b.isEnabled())b.toggle();});return row;
+                    String pkg=info.pkg;
+                    boolean manual=vpnApps.contains(pkg)||selectedApps.contains(pkg)||excludedApps.contains(pkg);
+                    TextView b=routeChoice(info.label+(manual?" · вручную":"")+"\n"+pkg,appState.applyAsInt(pkg),state->{
+                        selectedApps.remove(pkg);vpnApps.remove(pkg);excludedApps.remove(pkg);
+                        if(state==2)vpnApps.add(pkg);else if(state==1)selectedApps.add(pkg);else excludedApps.add(pkg);
+                        filtered.sort(appOrder);notifyDataSetChanged();
+                    });
+                    b.setEnabled(Build.VERSION.SDK_INT>=29);
+                    b.setOnLongClickListener(v->{
+                        selectedApps.remove(pkg);vpnApps.remove(pkg);excludedApps.remove(pkg);
+                        filtered.sort(appOrder);notifyDataSetChanged();return true;
+                    });
+                    row.addView(b,new LinearLayout.LayoutParams(0,-2,1));
+                    row.setOnClickListener(v->{if(b.isEnabled())b.performClick();});return row;
                 }
             };apps.setAdapter(adapter);refreshApps[0]=()->{filtered.sort(appOrder);adapter.notifyDataSetChanged();};
             search.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int a,int c,int f){}public void onTextChanged(CharSequence s,int a,int b,int c){String q=s.toString().toLowerCase(Locale.ROOT);filtered.clear();for(AppEntry info:found)if((info.label+" "+info.pkg).toLowerCase(Locale.ROOT).contains(q))filtered.add(info);filtered.sort(appOrder);adapter.notifyDataSetChanged();}public void afterTextChanged(Editable e){}});
             Runnable toggleTargets=()->{int visibility=allTraffic.isChecked()?View.GONE:View.VISIBLE;targetSelection.setVisibility(visibility);appSelection.setVisibility(visibility);};
             allTraffic.setOnCheckedChangeListener((v,on)->toggleTargets.run());toggleTargets.run();
-            TextView save=button("Сохранить правила",true);save.setTextColor(PURPLE_INK);save.setBackground(shape(PURPLE,0,12));screen.addView(save);save.setOnClickListener(v->{try{String val=input.getText().toString().trim();if(!val.isEmpty()&&!custom.contains(val))custom.add(val);JSONObject cfg=new JSONObject();cfg.put("groups",new JSONArray(selectedGroups));cfg.put("custom",new JSONArray(custom));RadioButton checked=tech.findViewById(tech.getCheckedRadioButtonId());cfg.put("technique",checked==null?"auto":checked.getTag());cfg.put("preferTCP",preferTCP.isChecked());cfg.put("allTraffic",allTraffic.isChecked());String raw=cfg.toString();Set<String> appsSnapshot=new HashSet<>(selectedApps);Set<String> excludedSnapshot=new HashSet<>(excludedApps);save.setEnabled(false);save.setText("Сохранение…");new Thread(()->{try{Mobile.saveGeneralRules(profile(),raw);modePrefs.edit().putStringSet("apps",appsSnapshot).putStringSet("apps_excluded",excludedSnapshot).apply();runOnUiThread(()->{if(isDestroyed())return;dialog.dismiss();Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;save.setEnabled(true);save.setText("Сохранить правила");Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();});}},"rules-save").start();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
+            TextView save=button("Сохранить правила",true);save.setTextColor(PURPLE_INK);save.setBackground(shape(PURPLE,0,12));screen.addView(save);save.setOnClickListener(v->{try{String val=input.getText().toString().trim();if(!val.isEmpty()&&!custom.contains(val))custom.add(val);JSONObject cfg=new JSONObject();cfg.put("groups",new JSONArray(selectedGroups));cfg.put("xrayGroups",new JSONArray(vpnGroups));cfg.put("custom",new JSONArray(custom));RadioButton checked=tech.findViewById(tech.getCheckedRadioButtonId());cfg.put("technique",checked==null?"auto":checked.getTag());cfg.put("preferTCP",preferTCP.isChecked());cfg.put("allTraffic",allTraffic.isChecked());String raw=cfg.toString();Set<String> vpnSnapshot=new HashSet<>(vpnApps);Set<String> appsSnapshot=new HashSet<>(selectedApps);Set<String> excludedSnapshot=new HashSet<>(excludedApps);save.setEnabled(false);save.setText("Сохранение…");new Thread(()->{try{Mobile.saveGeneralRules(profile(),raw);modePrefs.edit().putStringSet("apps_xray",vpnSnapshot).putStringSet("apps",appsSnapshot).putStringSet("apps_excluded",excludedSnapshot).apply();runOnUiThread(()->{if(isDestroyed())return;dialog.dismiss();Toast.makeText(this,"Правила сохранены",Toast.LENGTH_SHORT).show();});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;save.setEnabled(true);save.setText("Сохранить правила");Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();});}},"rules-save").start();}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
             dialog.show();dialog.getWindow().setLayout(-1,-1);body.setAlpha(0f);body.animate().alpha(1f).setDuration(220).start();
         }catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
     }
@@ -348,7 +392,7 @@ public final class MainActivity extends Activity {
         LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(20),dp(20),dp(20));c.setBackground(shape(CARD,LINE,20));
         c.addView(text("Настройки",22,TEXT,true));c.addView(text("IP меняется только для соединений через Xray.",14,MUTED,false));
         LinearLayout settingsWrapper=new LinearLayout(this);settingsWrapper.setOrientation(1);ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(c);settingsWrapper.addView(settingsScroll);Dialog dialog=styledDialog(settingsWrapper,false);TextView close=button("Закрыть",false);
-        LinearLayout xrayRow=settingsRow("VPN · Xray","Подписка, ключ VLESS и выбор сервисов");
+        LinearLayout xrayRow=settingsRow("VPN · Xray","Подписка, ключ VLESS и выбор сервера");
         xrayRow.addView(text("›",24,MUTED,true));addSettingsRow(c,xrayRow);
         xrayRow.setOnClickListener(v->{
             if(current.isEmpty()){Toast.makeText(this,"Сначала запустите службу",Toast.LENGTH_SHORT).show();return;}

@@ -312,6 +312,12 @@ func DownloadCandidate(channel, directory, pathVersion string) (string, error) {
 	return version.DownloadCandidate(context.Background(), r, directory, updateProgress)
 }
 
+func PresetAppRoute(pkg string)int{
+ mu.Lock();m:=proxy;mu.Unlock()
+ if m==nil{return 0}
+ return m.General.AppRoute(pkg)
+}
+
 // MatchesPresetApp uses the currently active rules, including edits while VPN runs.
 func MatchesPresetApp(pkg string) bool {
 	mu.Lock()

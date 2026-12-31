@@ -152,6 +152,9 @@ func New(p *core.Proxy, path, initial string) (*Manager, error) {
 		}
 	}
  if err:=g.LoadXray(path);err!=nil{return nil,err}
+ c.General,e=g.MergeXrayRules(c.General)
+ if e!=nil{return nil,e}
+ if e=g.SetRules(c.General);e!=nil{return nil,e}
 	m := &Manager{TG: p, General: g, cfg: c, path: path}
 	if migrate {
 		if e := m.save(c); e != nil {
@@ -453,7 +456,7 @@ func (m *Manager) SetKeepTelegram(enabled bool) error {
 func (m *Manager) SetRules(r general.Rules) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	r, e := general.Normalize(r)
+	r, e := m.General.MergeXrayRules(r)
 	if e != nil {
 		return e
 	}

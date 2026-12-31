@@ -120,7 +120,14 @@ func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
 	if err!=nil {return ""}
 	return routingName(hello)
 }
-func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
+// App routes override domain rules. 0 inherits, -1 is explicitly direct.
+func (p *Proxy) ForwardApp(c net.Conn,address,network string,route int){
+ p.tunnelApp(c,address,network,route==1,route)
+}
+func (p *Proxy) tunnelSession(c net.Conn,address,network string,force bool){
+ p.tunnelApp(c,address,network,force,0)
+}
+func (p *Proxy) tunnelApp(c net.Conn, address, network string, force bool,route int) {
 	p.mu.Lock()
 	r := p.run
 	rules := p.rules
@@ -162,7 +169,13 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	if network=="tcp" {
 		b=bufio.NewReaderSize(c,16389)
 		}
- if p.xray.enabled(){
+ if route==-1{rules=Rules{Technique:"direct"}}
+ if route==2 && p.xray.configured(){
+  p.selected.Add(1)
+  p.relayXray(r,c,b,network,address)
+  return
+ }
+ if route==0 && p.xray.enabled(){
   name:=r.dns.xcache.lookup(ip)
   if b!=nil && (port=="443"||port=="8443"||name!=""){
    if sni:=failedDialNameBuffered(c,b);sni!=""{

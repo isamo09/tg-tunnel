@@ -285,17 +285,26 @@ public final class TunnelService extends VpnService {
             return protectedSocket;
         });
         stage="запуск Go-ядра";
-        Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort)->{
-            if(Build.VERSION.SDK_INT<29)return false;
+        Mobile.startVPN(tun.getFd(),(source,sourcePort,destination,destinationPort,protocol)->{
+            if(Build.VERSION.SDK_INT<29)return 0;
+
             SharedPreferences preferences=getSharedPreferences("tunnel",MODE_PRIVATE);
             Set<String> selected=preferences.getStringSet("apps",Collections.emptySet());
             Set<String> excluded=preferences.getStringSet("apps_excluded",Collections.emptySet());
             try{
-                int uid=cm.getConnectionOwnerUid(6,new InetSocketAddress(source,(int)sourcePort),new InetSocketAddress(destination,(int)destinationPort));
+                int uid=cm.getConnectionOwnerUid((int)protocol,new InetSocketAddress(source,(int)sourcePort),new InetSocketAddress(destination,(int)destinationPort));
                 String[] packages=getPackageManager().getPackagesForUid(uid);
-                if(packages!=null)for(String pkg:packages)if(!excluded.contains(pkg)&&(selected.contains(pkg)||Mobile.matchesPresetApp(pkg)))return true;
+                Set<String> vpn=preferences.getStringSet("apps_xray",Collections.emptySet());
+                if(packages!=null){
+                    for(String pkg:packages)if(vpn.contains(pkg))return 2;
+                    for(String pkg:packages)if(selected.contains(pkg))return 1;
+                    for(String pkg:packages)if(excluded.contains(pkg))return -1;
+                    long route=0;
+                    for(String pkg:packages)route=Math.max(route,Mobile.presetAppRoute(pkg));
+                    return route;
+                }
             }catch(Exception ignored){}
-            return false;
+            return 0;
         });vpnReady=true;
         }catch(Exception e){
             android.util.Log.e("lanNet","VPN startup failed: "+stage,e);

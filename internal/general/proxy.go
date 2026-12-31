@@ -56,7 +56,10 @@ var Presets = []Group{
 	{"Twitch", []string{"twitch.tv", "ttvnw.net", "jtvnw.net"}, []string{"tv.twitch.android.app"}},
 }
 
+func init(){Presets=append(Presets,aiGroups...)}
+
 type Rules struct {
+ XrayGroups []string `json:"xrayGroups"`
 	Groups    []string `json:"groups"`
 	Custom    []string `json:"custom"`
 	Technique string   `json:"technique"`
@@ -76,11 +79,21 @@ func Normalize(r Rules) (Rules, error) {
 	if r.Technique != "records" && r.Technique != "split" && r.Technique != "direct" && r.Technique != "auto" && r.Technique != "records+split" {
 		return r, fmt.Errorf("unknown technique")
 	}
-	if len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
+	if len(r.XrayGroups)>len(Presets)||len(r.Custom) > 256 || len(r.Groups) > len(Presets) {
 		return r, fmt.Errorf("too many rules")
 	}
 	out := Rules{Technique: r.Technique, Groups: []string{}, Custom: []string{}, PreferTCP: r.PreferTCP, AllTraffic: r.AllTraffic}
-	for _, name := range r.Groups {
+	if r.XrayGroups!=nil {
+  out.XrayGroups=[]string{}
+  for _,name:=range r.XrayGroups{
+   known:=false
+   for _,g:=range Presets{if g.Name==name{known=true;break}}
+   if !known{return r,fmt.Errorf("unknown VPN group: %s",name)}
+   if !contains(out.XrayGroups,name){out.XrayGroups=append(out.XrayGroups,name)}
+  }
+ }
+ for _, name := range r.Groups {
+  if contains(out.XrayGroups,name){continue}
 		found := false
 		for _, g := range Presets {
 			if g.Name == name {
@@ -167,6 +180,13 @@ func (r Rules) MatchesApp(pkg string) bool {
 		}
 	}
 	return false
+}
+
+func (p *Proxy) AppRoute(pkg string)int{
+ p.mu.Lock();defer p.mu.Unlock()
+ if (Rules{Groups:p.rules.XrayGroups}).MatchesApp(pkg){return 2}
+ if p.rules.MatchesApp(pkg){return 1}
+ return 0
 }
 
 func (p *Proxy) MatchesApp(pkg string) bool {
@@ -298,8 +318,13 @@ func (p *Proxy) SetRules(r Rules) error {
 	if e != nil {
 		return e
 	}
-	p.mu.Lock()
-	if p.rules.Technique != r.Technique {
+	p.xray.update.Lock()
+ defer p.xray.update.Unlock()
+ p.mu.Lock()
+ p.xray.mu.Lock()
+ p.xray.cfg.Groups=r.XrayGroups
+ p.xray.mu.Unlock()
+ if p.rules.Technique != r.Technique {
 		p.routes.reset()
 	}
 	p.rules = r

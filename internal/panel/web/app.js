@@ -106,19 +106,31 @@ function renderGeneral(s){
  $('technique').value=routeMode;
  $('processed-count').textContent='TLS изменено: '+(g.modified||0)+' · Ошибок: '+(g.errors||0);$('vpn-packets').hidden=!debug||!vpn;$('vpn-packets').textContent='IP-пакеты вход/выход: '+(native()?.vpnPackets?.()||desktopVPNPackets||'—');$('vpn-last-error').hidden=!debug||!(g.lastError||desktopVPNError);$('vpn-last-error').textContent=g.lastError||desktopVPNError||'';
 }
-function updateServiceCount(){const all=document.querySelectorAll('[data-group]');$('service-count').textContent=[...all].filter(e=>e.checked).length+' / '+all.length}
+function updateServiceCount(){const all=document.querySelectorAll('[data-group]');$('service-count').textContent=[...all].filter(e=>e.dataset.route!=='0').length+' / '+all.length}
 $('preset-groups').addEventListener('change',updateServiceCount);
 function showTargetSelection(){$('target-selection').hidden=$('all-traffic').checked}
 $('all-traffic').addEventListener('change',showTargetSelection);
 async function loadRules(){
  if(rulesLoaded)return;
  try{const r=await request('general');if(currentMode!=='general')return;const cfg=r.status.general.rules;const root=$('preset-groups');root.replaceChildren();
- for(const group of r.presets){const el=document.createElement('label');el.className='preset-row';const input=document.createElement('input');input.type='checkbox';input.dataset.group=group.name;input.checked=cfg.groups.includes(group.name);const txt=document.createElement('span');txt.textContent=group.name;const count=document.createElement('small');count.textContent=group.domains.length+' дом.';el.append(input,txt,count);el.title=group.domains.join(', ');root.append(el);}
+ for(const group of r.presets){
+  const el=document.createElement('button');el.className='preset-row';el.dataset.group=group.name;
+  const title=document.createElement('span'), status=document.createElement('small');
+  title.textContent=group.name;el.append(title,status);el.title=group.domains.join(', ');
+  function show(n){
+   el.dataset.route=String(n);
+   status.textContent=['☐ Напрямую','☑ Обфускация','◆ VPN · Xray'][n];
+   el.setAttribute('aria-label',group.name+' · '+status.textContent);
+  }
+  show(cfg.xrayGroups?.includes(group.name)?2:cfg.groups.includes(group.name)?1:0);
+  el.onclick=()=>{show((Number(el.dataset.route)+1)%3);updateServiceCount()};
+  root.append(el);
+ }
  $('custom-rules').value=cfg.custom.join('\n');$('technique').value=cfg.technique;$('prefer-tcp').checked=!!cfg.preferTCP;$('all-traffic').checked=!!cfg.allTraffic;updateServiceCount();showTargetSelection();
- $('rule-count').textContent=cfg.allTraffic?'Весь трафик':cfg.groups.length+' групп · '+cfg.custom.length+' правил';rulesLoaded=true;
+ $('rule-count').textContent=cfg.allTraffic?'Весь трафик':(cfg.groups.length+(cfg.xrayGroups||[]).length)+' групп · '+cfg.custom.length+' правил';rulesLoaded=true;
  }catch(e){notify(e.message)}
 }
-$('save-rules').addEventListener('click',async()=>{if(!rulesLoaded)return;const b=$('save-rules');b.disabled=true;try{const cfg={groups:[...document.querySelectorAll('[data-group]:checked')].map(e=>e.dataset.group),custom:$('custom-rules').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),technique:routeMode,preferTCP:$('prefer-tcp').checked,allTraffic:$('all-traffic').checked};const r=await fetch('api/general',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(cfg)});if(!r.ok)throw Error(await r.text());render(await r.json());rulesLoaded=false;await loadRules();notify('Правила сохранены')}catch(e){notify(e.message)}finally{b.disabled=false}});
+$('save-rules').addEventListener('click',async()=>{if(!rulesLoaded)return;const b=$('save-rules');b.disabled=true;try{const cfg={xrayGroups:[...document.querySelectorAll('[data-group][data-route="2"]')].map(e=>e.dataset.group),groups:[...document.querySelectorAll('[data-group][data-route="1"]')].map(e=>e.dataset.group),custom:$('custom-rules').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean),technique:routeMode,preferTCP:$('prefer-tcp').checked,allTraffic:$('all-traffic').checked};const r=await fetch('api/general',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(cfg)});if(!r.ok)throw Error(await r.text());render(await r.json());rulesLoaded=false;await loadRules();notify('Правила сохранены')}catch(e){notify(e.message)}finally{b.disabled=false}});
 function showModeList(open){$('mode-list').hidden=!open;$('mode-button').setAttribute('aria-expanded',String(open))}
 $('mode-button').addEventListener('click',()=>showModeList($('mode-list').hidden));
 document.addEventListener('click',e=>{if(!e.target.closest('.brand'))showModeList(false)});
@@ -136,7 +148,7 @@ $('native-rules').addEventListener('click',()=>native()?.openRules?.());
 $("keep-telegram").addEventListener("change",async()=>{try{render(await request("keep-telegram?enabled="+$("keep-telegram").checked,"POST"))}catch(e){notify(e.message);refresh()}});
 
 $("keep-general").addEventListener("change",async()=>{try{render(await request("keep-general?enabled="+$("keep-general").checked,"POST"))}catch(e){notify(e.message);refresh()}});
-$('save-ports').addEventListener('click',async()=>{if(!debug)return;const p={};for(const k of ['tg','general','app','panel']){const f=$('port-'+k);if(!f.checkValidity()){notify('Порт должен быть от 0 до 65535');return}p[k]=Number(f.value||0)}$('save-ports').disabled=true;try{const r=await fetch('api/ports',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(p)});if(!r.ok)throw Error(await r.text());render(await r.json());$('ports-result').textContent='Сохранено. Перезапустите приложение.'}catch(e){$('ports-result').textContent=e.message}finally{$('save-ports').disabled=false}});
+$('save-ports').addEventListener('click',async()=>{if(!debug)return;const p={};for(const k of ['tg','general','app','panel']){const f=$('port-'+k);if(!f.checkValidity()){notify('Порт должен быть от 0 до 65535');return}p[k]=Number(f.value||0)}$('save-ports').disabled=true;try{const r=await fetch('api/ports',{method:'POST',headers:{'X-Tunnel-Control':'1','Content-Type':'application/json'},body:JSON.stringify(p)});if(!r.ok)throw Error(await r.text());render(await r.json());$('ports-result').textContent='Сервер сохранён. Перезапустите приложение.'}catch(e){$('ports-result').textContent=e.message}finally{$('save-ports').disabled=false}});
 
 // Click/tap pins help; mouse hover previews it without changing the setting.
 {const trigger=$('vpn-help-toggle'),copy=$('vpn-help-text');let pinned=false,hover=false;const paint=()=>{const open=pinned||hover;copy.hidden=!open;trigger.setAttribute('aria-expanded',String(open))};trigger.addEventListener('click',()=>{pinned=!pinned;paint()});trigger.addEventListener('pointerenter',e=>{if(e.pointerType==='mouse'){hover=true;paint()}});trigger.addEventListener('pointerleave',()=>{hover=false;paint()});trigger.addEventListener('keydown',e=>{if(e.key==='Escape'){pinned=false;hover=false;paint()}})}
@@ -172,22 +184,21 @@ $('startup-tray').addEventListener('change',saveStartup);
    el('profile').hidden=!names.length;
    el('refresh').hidden=!v.Subscription;
    el('add').open=!names.length;
-   el('groups').replaceChildren(...v.Services.map(service=>{
-    const row=document.createElement('label'), box=document.createElement('input');
-    row.className='menu-row';box.type='checkbox';box.value=service;box.checked=(v.Groups||[]).includes(service);
-    row.append(service,box);return row;
-   }));
-   info.textContent=(Action==='apply'?'Сохранено. ':'')+(names.length?'Выбран сервер · '+names[v.Index]:'Нет профиля. Пока действуют только локальные правила.');
+   el('picker').hidden=!v.Subscription;
+   el('apply').hidden=!v.Subscription;
+   const preview=()=>{el('details').textContent=v.Details?.[el('list').selectedIndex]||''};
+   el('list').onchange=preview;preview();
+   info.textContent=(Action==='apply'?'Сервер сохранён. ':'')+(names.length?'Выбран сервер · '+names[v.Index]:'Нет профиля. Для маршрута VPN подключите сервер.');
   }catch(e){info.textContent=e.message}
   finally{busy=false;el('modal').querySelectorAll('button').forEach(b=>b.disabled=false)}
  }
  window.openXray=()=>{el('modal').hidden=false;document.body.classList.add('modal-open');el('close').focus();run('get')};
- el('route').onclick=window.openXray;
+
  el('settings').onclick=()=>{closeSettings();window.openXray()};
  el('close').onclick=()=>{el('value').value='';el('modal').hidden=true;document.body.classList.remove('modal-open')};
  el('import').onclick=()=>{const Value=el('value').value.trim();run(Value.startsWith('https://')?'subscribe':'key',{Value})};
  el('refresh').onclick=()=>run('refresh');
  el('clear').onclick=()=>run('clear');
- el('apply').onclick=()=>run('apply',{Index:Math.max(0,el('list').selectedIndex),Groups:Array.from(el('groups').querySelectorAll('input:checked'),b=>b.value)});
+ el('apply').onclick=()=>run('apply',{Index:Math.max(0,el('list').selectedIndex)});
  el('modal').addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();el('close').click()}});
 })();
