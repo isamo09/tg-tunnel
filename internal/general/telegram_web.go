@@ -175,10 +175,12 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
  }
  cancel()
  w.mu.Lock()
+ if ctx.Err()==nil {
  w.origin,w.target=address,target
  ttl:=30*time.Second
  if target=="" {ttl=5*time.Second}
  w.until=time.Now().Add(ttl)
+ }
  close(w.pending)
  w.pending=nil
  w.mu.Unlock()
@@ -195,11 +197,74 @@ func (w *telegramWeb) connect(ctx context.Context,dial dialFunc,address string,l
  w.log("TCP relay",target,start,e)
  if e==nil&&c!=nil {return c,target}
  if c!=nil {c.Close()}
- w.forget(target)
+ if ctx.Err()==nil {w.forget(target)}
  return nil,""
 }
 func (w *telegramWeb) forget(target string){
  w.mu.Lock()
  if w.target==target {w.until=time.Time{};w.target=""}
  w.mu.Unlock()
+}
+
+// Give a healthy origin a head start. Race sockets only, before any client
+// bytes are consumed. The fallback must return a fresh socket to an endpoint
+// that passed the independent hostname and certificate check.
+const webHeadStart = 250 * time.Millisecond
+const webDialTimeout = 2500 * time.Millisecond
+
+func firstWebConnection(parent context.Context, dial dialFunc, address string,
+ fallback func(context.Context)(net.Conn,string)) (net.Conn,string,error) {
+ ctx,cancel:=context.WithCancel(parent)
+ defer cancel()
+ type result struct {
+  conn net.Conn
+  target string
+  err error
+  primary bool
+ }
+ results:=make(chan result)
+ send:=func(r result){
+  select {
+  case results<-r:
+  case <-ctx.Done():
+   if r.conn!=nil {r.conn.Close()}
+  }
+ }
+ go func(){
+  attempt,stop:=context.WithTimeout(ctx,webDialTimeout)
+  defer stop()
+  c,e:=dial(attempt,"tcp",address)
+  send(result{c,address,e,true})
+ }()
+ timer:=time.NewTimer(webHeadStart)
+ defer timer.Stop()
+ started:=false
+ startBackup:=func(){
+  if started{return}
+  started=true
+  go func(){
+   c,target:=fallback(ctx)
+   send(result{conn:c,target:target})
+  }()
+ }
+ var primaryErr error
+ for pending:=2;pending>0; {
+  select {
+  case <-ctx.Done():return nil,address,ctx.Err()
+  case <-timer.C:startBackup()
+  case res:=<-results:
+   pending--
+   if res.conn!=nil {
+    if res.err==nil && ctx.Err()==nil {return res.conn,res.target,nil}
+    res.conn.Close()
+   }
+   if res.primary {
+    primaryErr=res.err
+    startBackup()
+   }
+  }
+ }
+ if ctx.Err()!=nil {return nil,address,ctx.Err()}
+ if primaryErr==nil {primaryErr=errors.New("нет соединения с веб-узлом Telegram")}
+ return nil,address,primaryErr
 }

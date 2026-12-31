@@ -200,15 +200,26 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
    remote=alt;e=nil;blocked=false;recovered=true;effectiveAddress=target;p.httpsRecovered.Add(1)
   }
  }
+ racedWeb:=false
  if !blocked && !recovered {
-		budget:=8*time.Second
-        if (failedHost=="t.me"||failedHost=="telegram.org") && (force||rules.Matches(failedHost)) {budget=2500*time.Millisecond}
-        ctx,cancel:=context.WithTimeout(r.ctx,budget)
-		remote,e=dial(ctx,network,address)
-		cancel()
-	}
-	if network=="tcp" && port=="443" && (blocked||e!=nil) && r.ctx.Err()==nil {
-		if failedHost==""{failedHost=failedDialNameBuffered(c,b)}
+  if network=="tcp" && port=="443" && (failedHost=="t.me"||failedHost=="telegram.org") && (force||rules.Matches(failedHost)) {
+   racedWeb=true
+   remote,effectiveAddress,e=firstWebConnection(r.ctx,dial,address,func(ctx context.Context)(net.Conn,string){
+    return r.httpsAlternative.connect(ctx,dial,failedHost,address)
+   })
+   if remote!=nil && effectiveAddress!=address {
+    recovered=true
+    p.httpsRecovered.Add(1)
+    r.httpsAlternative.invalidate(failedHost,address,address)
+   }
+  } else {
+   ctx,cancel:=context.WithTimeout(r.ctx,8*time.Second)
+   remote,e=dial(ctx,network,address)
+   cancel()
+  }
+ }
+ if network=="tcp" && port=="443" && !racedWeb && (blocked||e!=nil) && r.ctx.Err()==nil {
+  if failedHost==""{failedHost=failedDialNameBuffered(c,b)}
 		if failedHost!="" && (force||rules.Matches(failedHost)) {
 			if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
 				// A fresh TCP connection only; ClientHello is still buffered.

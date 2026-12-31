@@ -137,9 +137,9 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 	sticky := p.selectRoute.sticky(r, choices[0], time.Now())
 	launch()
 	firstStarted:=time.Now()
-	hedge:=1200*time.Millisecond
+	hedge:=400*time.Millisecond
 	stickyGrace:=2400*time.Millisecond
-	if r.media {hedge=600*time.Millisecond;stickyGrace=1200*time.Millisecond}
+	if r.media {hedge=300*time.Millisecond;stickyGrace=1200*time.Millisecond}
 	timer := time.NewTicker(hedge)
 	defer timer.Stop()
 	var last error
