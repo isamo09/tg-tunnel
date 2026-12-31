@@ -318,6 +318,32 @@ public final class MainActivity extends Activity {
         dialog.show();dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-dp(32),dp(480)),-2);
         c.setAlpha(0f);c.setTranslationY(dp(8));c.animate().alpha(1f).translationY(0).setDuration(170).start();
     }
+    private boolean testingPaths;
+    private void testPaths(){
+        if(testingPaths||!TunnelService.vpnReady){
+            Toast.makeText(this,testingPaths?"Проверка уже запущена":"Сначала включите VPN",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        testingPaths=true;
+        UpdateCard progress=new UpdateCard("Проверяем сеть","Проверка займёт до 20 секунд. Результат останется в журнале VPN.");
+        progress.action("Скрыть",false,null);
+        progress.show();
+        new Thread(()->{
+            String result=Mobile.checkVPNPaths();
+            runOnUiThread(()->{
+                testingPaths=false;
+                if(isDestroyed()||!progress.dialog.isShowing())return;
+                progress.dialog.dismiss();
+                UpdateCard report=new UpdateCard("Проверка сети",result+"\n\nЛюбой код HTTP означает, что сервер ответил. Доступность видео и вход в аккаунт не проверяются.");
+                report.action("Скопировать результат",true,()->{
+                    ClipboardManager clipboard=getSystemService(ClipboardManager.class);
+                    clipboard.setPrimaryClip(ClipData.newPlainText("lanNet VPN",result));
+                });
+                report.action("Закрыть",false,null);
+                report.show();
+            });
+        },"vpn-path-check").start();
+    }
     private void portSettings(){
         LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(20),dp(20),dp(20));c.setBackground(shape(CARD,LINE,20));
         c.addView(text("Настройки",22,TEXT,true));c.addView(text("VPN локальный: IP-адрес не меняется.",14,MUTED,false));
@@ -345,6 +371,10 @@ public final class MainActivity extends Activity {
         });
         LinearLayout notificationSystem=settingsRow("Системные уведомления","Управление показом уведомлений в Android");notificationSystem.addView(text("›",24,MUTED,true));addSettingsRow(c,notificationSystem);notificationSystem.setOnClickListener(v->{try{startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));}catch(Exception e){Toast.makeText(this,"Откройте настройки уведомлений Android",Toast.LENGTH_SHORT).show();}});
         if(!prefs.getBoolean("debug",false)){c.addView(text("Включите Debug в меню для настройки портов.",14,MUTED,false));c.addView(close);close.setOnClickListener(v->dialog.dismiss());dialog.show();return;}
+        LinearLayout checkRow=settingsRow("Проверить сеть","Сравнить HTTPS напрямую и через ядро VPN. Запросы к t.me, YouTube, Facebook и Signal без входа в аккаунт.");
+        checkRow.addView(text("›",24,PURPLE,true));
+        addSettingsRow(c,checkRow);
+        checkRow.setOnClickListener(v->testPaths());
         c.addView(text("Порты (0 — автоматически). Применятся после выхода из службы и её нового запуска.",14,MUTED,false));
         String[] keys={"tg","general","app","panel"},names={"MTProto","HTTP-прокси","Прокси приложений","Панель"};
         EditText[] fields=new EditText[4];

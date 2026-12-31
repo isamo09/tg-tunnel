@@ -383,3 +383,12 @@ func SetSocketProtector(p SocketProtector) {
 	}
 	netpath.SetProtector(p.ProtectSocket)
 }
+
+// CheckVPNPaths runs only on explicit request from the diagnostics UI.
+func CheckVPNPaths() string {
+ mu.Lock()
+ m:=proxy
+ mu.Unlock()
+ if m==nil {return "VPN остановлен"}
+ return m.General.CheckPaths()
+}

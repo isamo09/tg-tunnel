@@ -2,6 +2,8 @@ package general
 
 import (
 	"context"
+ "errors"
+ "syscall"
  "fmt"
  "sync/atomic"
 	"net"
@@ -18,6 +20,8 @@ import (
 type httpsAlternatives struct {
  lookup webLookup
  web,org telegramWeb
+ v6Until atomic.Int64
+ v6Skipped atomic.Int64
  noBinding,empty,dualAttempts,dualConnected,dialFailures atomic.Int64
 	mu sync.Mutex
 	next map[string]time.Time
@@ -74,14 +78,14 @@ func (a *httpsAlternatives) candidates(host,port string,original netip.Addr,ips 
 // Keep one unused answer for the elected TLS retry. A fresh TCP dial
 // alone is not a successful TLS route. Never publish this as a preferred IP.
 func (a *httpsAlternatives) saveSpare(host,original,winner,port string,ips []netip.Addr,now time.Time) {
- if !boundServiceName(host) {return}
+ if !boundServiceName(host) && !dualStackService(host) {return}
  key:=host+"|"+original
  a.mu.Lock()
  defer a.mu.Unlock()
  delete(a.spare,key)
  for _,ip:=range ips {
   target:=net.JoinHostPort(ip.String(),port)
-  if target==winner||target==original||now.Before(a.failed[host+"|"+target]) {continue}
+  if ip.Is6() && a.missingV6(now) || target==winner||target==original||now.Before(a.failed[host+"|"+target]) {continue}
   if a.spare==nil {a.spare=make(map[string]cachedAlternative)}
   if len(a.spare)>=256 {for k:=range a.spare {delete(a.spare,k);break}}
   a.spare[key]=cachedAlternative{target,now.Add(8*time.Second)}
@@ -95,13 +99,36 @@ func (a *httpsAlternatives) takeSpare(host,original,failed string,now time.Time)
  key:=host+"|"+original
  v:=a.spare[key]
  delete(a.spare,key)
+ if strings.HasPrefix(v.address,"[") && a.missingV6(now) {return ""}
  if v.address==failed||!now.Before(v.until)||now.Before(a.failed[host+"|"+v.address]) {return ""}
  return v.address
 }
 
+// A missing network route applies to the whole link, not one hostname.
+// Never suppress a client's original destination. Recheck after a minute.
+func (a *httpsAlternatives) missingV6(now time.Time) bool {
+ return a.v6Until.Load()>now.UnixNano()
+}
+
+func (a *httpsAlternatives) fallbackDial(dial dialFunc) dialFunc {
+ return func(ctx context.Context,network,target string)(net.Conn,error){
+  endpoint,err:=netip.ParseAddrPort(target)
+  if err!=nil || !endpoint.Addr().Unmap().Is6(){return dial(ctx,network,target)}
+  if a.missingV6(time.Now()) {
+   a.v6Skipped.Add(1)
+   return nil,syscall.ENETUNREACH
+  }
+  c,e:=dial(ctx,network,target)
+  if errors.Is(e,syscall.ENETUNREACH) && ctx.Err()==nil {
+   a.v6Until.Store(time.Now().Add(time.Minute).UnixNano())
+  }
+  return c,e
+ }
+}
+
 func (a *httpsAlternatives) summary() string {
- return fmt.Sprintf("HTTPS резерв: исходный IP отсутствует в DNS %d, нет других IP %d, TCP ошибки %d, смена семейства IP (TCP / попытки) %d / %d",
- a.noBinding.Load(),a.empty.Load(),a.dialFailures.Load(),a.dualConnected.Load(),a.dualAttempts.Load())
+ return fmt.Sprintf("IPv6 резерв: нет маршрута %t, пропущено %d\nHTTPS резерв: исходный IP отсутствует в DNS %d, нет других IP %d, TCP ошибки %d, смена семейства IP (TCP / попытки) %d / %d",
+ a.missingV6(time.Now()),a.v6Skipped.Load(),a.noBinding.Load(),a.empty.Load(),a.dialFailures.Load(),a.dualConnected.Load(),a.dualAttempts.Load())
 }
 
 func dualStackService(host string) bool {
@@ -117,7 +144,9 @@ func (a *httpsAlternatives) dualCandidates(host,port string,original netip.Addr,
   ip=ip.Unmap()
   if ip.Is4()==original.Unmap().Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone()!="" {continue}
   if a.recentlyFailed(host,net.JoinHostPort(ip.String(),port),now){continue}
-  if len(same)>1 {same=same[:1]}
+  if ip.Is6() && a.missingV6(now) {a.v6Skipped.Add(1);return same}
+  // Keep the second IPv4 candidate for the next TLS attempt.
+  if len(same)>1 {return same}
   return append(same,ip)
  }
  return same
@@ -125,6 +154,7 @@ func (a *httpsAlternatives) dualCandidates(host,port string,original netip.Addr,
 
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
 	if a.lookup==nil{return nil,""}
+ dial=a.fallbackDial(dial)
  if host=="telegram.org" {return a.org.connect(ctx,dial,address,a.lookup)}
  if host=="t.me" {return a.web.connect(ctx,dial,address,a.lookup)}
  dest,port,e:=net.SplitHostPort(address)
@@ -151,16 +181,31 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
 		a.mu.Unlock()
 		return nil,""
 	}
-	if now.Before(a.next[key]){a.mu.Unlock();return nil,""}
+	if now.Before(a.next[key]){
+  a.mu.Unlock()
+  // After both TLS attempts failed the next request can use the unused
+  // DNS answer without repeating the failed address or querying DoH again.
+  if a.recentlyFailed(host,address,now) {
+   if spare:=a.takeSpare(host,address,address,now);spare!="" {
+    attempt,stop:=context.WithTimeout(ctx,2*time.Second)
+    c,e:=dial(attempt,"tcp",spare)
+    stop()
+    if e==nil && c!=nil {return c,spare}
+    if c!=nil {c.Close()}
+    if ctx.Err()==nil {a.invalidate(host,address,spare)}
+   }
+  }
+  return nil,""
+ }
 	if len(a.next)>=256 {for k:=range a.next {delete(a.next,k);delete(a.good,k);break}}
 	cooldown:=10*time.Second
- if boundServiceName(host) {cooldown=3*time.Second}
+ if boundServiceName(host) || dualStackService(host) {cooldown=6*time.Second}
  a.next[key]=now.Add(cooldown)
  a.mu.Unlock()
  query,cancel:=context.WithTimeout(ctx,4*time.Second)
 	family:="ip6"
 	if original.Unmap().Is4(){family="ip4"}
-	if dualStackService(host){family="ip"}
+	if dualStackService(host) && !(original.Unmap().Is4() && a.missingV6(now)){family="ip"}
  ips,e:=a.lookup(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
@@ -193,7 +238,9 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
   if res.c==nil{continue}
   done()
   go func(n int){for i:=0;i<n;i++{if o:=<-results;o.c!=nil{o.c.Close()}}}(remaining-1)
-  a.saveSpare(host,address,res.address,port,candidates,time.Now())
+  if dnsContainsOrigin(original,ips) {
+   a.saveSpare(host,address,res.address,port,candidates,time.Now())
+  }
   return res.c,res.address
  }
 	return nil,""

@@ -402,6 +402,8 @@ func (p *Proxy) Start() error {
   if !active{return nil,context.Canceled}
   return dial(ctx,network,address)
  })
+ r.httpsAlternative.web.noV6=r.httpsAlternative.missingV6
+ r.httpsAlternative.org.noV6=r.httpsAlternative.missingV6
  r.httpsAlternative.org.host="telegram.org"
  r.httpsAlternative.lookup=r.dns.alternatives
 	for i, ln := range []net.Listener{l, a} {

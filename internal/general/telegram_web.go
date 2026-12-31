@@ -21,6 +21,7 @@ type telegramWeb struct {
  pending chan struct{}
  trace []string
  host string
+ noV6 func(time.Time)bool
  origin, target string
  until time.Time
 }
@@ -49,13 +50,17 @@ func (w *telegramWeb) candidates(ctx context.Context, lookup webLookup, origin n
   w.log("DoH",fmt.Sprintf("%s (%d)",name,len(ips)),start,e)
   return ips,e
  }
- answers,err:=query("ip",w.name())
- if err!=nil || !dnsContainsOrigin(origin,answers) {return nil}
+ family:="ip"
+ if origin.Unmap().Is4() && w.noV6!=nil && w.noV6(time.Now()) {family="ip4"}
+ answers,err:=query(family,w.name())
+ if err!=nil {return nil}
+ if !dnsContainsOrigin(origin,answers) {w.log("DNS",w.name(),time.Now(),errors.New("исходный IP отсутствует в ответе"));return nil}
  var result []string
  seen:=map[netip.Addr]bool{origin.Unmap():true}
  add:=func(ips []netip.Addr,alias bool){
   for _,ip:=range ips {
    ip=ip.Unmap()
+   if family=="ip4" && !ip.Is4() {continue}
    if seen[ip] || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone()!="" {continue}
    // Alias answers must also be on the Telegram web network. Never use
    // these prefixes to guess a data centre or construct a destination.

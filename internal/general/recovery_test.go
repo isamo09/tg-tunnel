@@ -67,7 +67,7 @@ func TestRecoverySilentUpstream(t *testing.T) {
   t.Fatalf("reply=%q error=%v requests=%d attempts=%d",data,err,requests.Load(),attempts.Load())
  }
  journal:=p.ErrorJournal()
- if !strings.Contains(journal,"VPN TLS OK") || !strings.Contains(journal,backup) || p.Status().TLSRecovered!=1 {
+ if !strings.Contains(journal,"VPN TLS first byte") || !strings.Contains(journal,backup) || p.Status().TLSRecovered!=1 {
   t.Fatal(journal)
  }
 }

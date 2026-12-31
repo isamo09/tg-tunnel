@@ -70,7 +70,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
  if allowAlternate {
   if spare:=r.httpsAlternative.takeSpare(host,original,addr,time.Now());spare!="" {
    ctx,cancel:=context.WithTimeout(r.ctx,2*time.Second)
-   replacement,err=dial(ctx,"tcp",spare)
+   replacement,err=r.httpsAlternative.fallbackDial(dial)(ctx,"tcp",spare)
    cancel()
    if err!=nil {
     if replacement!=nil {replacement.Close()}
@@ -78,7 +78,8 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
     if r.ctx.Err()==nil {r.httpsAlternative.invalidate(host,original,spare)}
    }
    target=spare
-  }else{replacement,target=r.httpsAlternative.connect(r.ctx,dial,host,original)}
+  }
+  if replacement==nil {replacement,target=r.httpsAlternative.connect(r.ctx,dial,host,original)}
  }
  if replacement!=nil {p.httpsRecovered.Add(1);addr=target}
  if replacement==nil {
@@ -99,7 +100,7 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 		if prefix[0]==22||prefix[0]==23 {
 			p.routes.confirmedFallback(host,choice,next,latency)
 			p.tlsRecovered.Add(1)
-            p.journal.Add("VPN TLS OK",fmt.Sprintf("%s %s %s (%v) → %s %s (DNS+TCP %v, TLS %v)",host,firstAddr,choice,firstElapsed,addr,next,setup,latency.Round(time.Millisecond)))
+            p.journal.Add("VPN TLS first byte",fmt.Sprintf("%s %s %s (%v) → %s %s (DNS+TCP %v, TLS %v)",host,firstAddr,choice,firstElapsed,addr,next,setup,latency.Round(time.Millisecond)))
             r.httpsAlternative.confirm(host,original,addr,time.Now())
 			failed=false
 		} else {r.httpsAlternative.invalidate(host,original,addr)}
