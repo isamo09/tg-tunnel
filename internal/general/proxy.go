@@ -334,7 +334,7 @@ func (p *Proxy) ErrorJournal() string {
  r:=p.run
  p.mu.Unlock()
  summary:=""
- if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"}
+ if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"+r.httpsAlternative.org.summary()+"\n"+r.httpsAlternative.summary()+"\n"}
  return summary+recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)
 }
 func recentLog(s string,limit int)string{
@@ -402,6 +402,7 @@ func (p *Proxy) Start() error {
   if !active{return nil,context.Canceled}
   return dial(ctx,network,address)
  })
+ r.httpsAlternative.org.host="telegram.org"
  r.httpsAlternative.lookup=r.dns.alternatives
 	for i, ln := range []net.Listener{l, a} {
 		force := i == 1

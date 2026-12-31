@@ -202,7 +202,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
  }
  if !blocked && !recovered {
 		budget:=8*time.Second
-        if failedHost=="t.me" && (force||rules.Matches(failedHost)) {budget=2500*time.Millisecond}
+        if (failedHost=="t.me"||failedHost=="telegram.org") && (force||rules.Matches(failedHost)) {budget=2500*time.Millisecond}
         ctx,cancel:=context.WithTimeout(r.ctx,budget)
 		remote,e=dial(ctx,network,address)
 		cancel()
@@ -212,7 +212,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 		if failedHost!="" && (force||rules.Matches(failedHost)) {
 			if alt,target:=r.httpsAlternative.connect(r.ctx,dial,failedHost,address);alt!=nil {
 				// A fresh TCP connection only; ClientHello is still buffered.
-                if failedHost=="t.me" {r.httpsAlternative.invalidate(failedHost,address,address)}
+                if failedHost=="t.me"||failedHost=="telegram.org" {r.httpsAlternative.invalidate(failedHost,address,address)}
 				if e!=nil {var ne net.Error;if errors.As(e,&ne)&&ne.Timeout(){p.tcpDialTimeouts.Add(1);r.dialBackoff.timeout(address,time.Now())}}
 				remote=alt;e=nil;blocked=false;recovered=true;effectiveAddress=target;p.httpsRecovered.Add(1)
 			}
@@ -235,8 +235,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					if port=="443" {
 						if failedHost!="" {
        err=fmt.Errorf("%s: %w",failedHost,err)
-       if failedHost=="t.me" && (force||rules.Matches(failedHost)) {
-        err=fmt.Errorf("%w; нет доступного резервного HTTPS-адреса с проверенным сертификатом t.me",err)
+       if (failedHost=="t.me"||failedHost=="telegram.org") && (force||rules.Matches(failedHost)) {
+        err=fmt.Errorf("%w; нет доступного резервного HTTPS-адреса с проверенным сертификатом %s",err,failedHost)
        }
        // Remember TCP failures too, so the next connection can look up
        // a verified alternative before waiting another eight seconds.
@@ -308,7 +308,10 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 			if failedHost := probe.failedBeforeResponse(); failedHost!="" && r.ctx.Err()==nil {
                 r.httpsAlternative.invalidate(failedHost,address,effectiveAddress)
 				if err==nil {err=io.EOF}
-				p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %v",failedHost,err))
+				probe.mu.Lock()
+                technique,elapsed:=probe.choice,time.Since(probe.began).Round(time.Millisecond)
+                probe.mu.Unlock()
+                p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s (%s, %s → %s, %v): %v",failedHost,technique,address,effectiveAddress,elapsed,err))
 			}
 			if err!=nil {closeBoth();return}
 			if w, ok := c.(interface{ CloseWrite() error }); ok {

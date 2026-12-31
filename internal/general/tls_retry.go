@@ -38,9 +38,11 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 		return first[:n],err,time.Since(began)
 	}
 	initialWait,retryWait:=5*time.Second,7*time.Second
- // Bound the delay for small thumbnail requests. Other flows retain their
- // normal timeouts, including the actual transfer after the first response.
- if host=="i.ytimg.com" {initialWait,retryWait=3*time.Second,4*time.Second}
+ // Leave enough of the client's handshake budget for the replacement.
+ // Never apply these deadlines to data transfer after the first reply.
+ if allowAlternate && dualStackService(host) {
+  initialWait,retryWait=2500*time.Millisecond,4*time.Second
+ }
  prefix,err,latency:=attempt(remote,choice,initialWait)
 	if len(prefix)>0 {
 		failed=prefix[0]!=22 && prefix[0]!=23
@@ -54,6 +56,9 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
 	p.routes.report(host,choice,false,time.Now())
 	if err==nil {err=io.ErrUnexpectedEOF}
 	oldErr:=err
+ firstElapsed:=latency.Round(time.Millisecond)
+ firstAddr:=addr
+ retryStart:=time.Now()
     r.httpsAlternative.invalidate(host,original,addr)
 	remote.Close()
 	r.remove(remote)
@@ -82,17 +87,19 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
   replacement,err=dial(ctx,"tcp",addr)
   cancel()
  }else{err=nil}
- if err!=nil {return remote,nil,fmt.Errorf("initial TLS (%s): %v; retry TCP: %w",choice,oldErr,err)}
+ if err!=nil {return remote,nil,fmt.Errorf("initial TLS (%s, %s, %v): %v; retry TCP (%v): %w",choice,firstAddr,firstElapsed,oldErr,time.Since(retryStart).Round(time.Millisecond),err)}
 	if !r.add(replacement) {replacement.Close();return remote,nil,context.Canceled}
 	remote=replacement
 	p.tlsRetries.Add(1)
 	next:=p.routes.pick(host)
  if next==choice {next=nextTechnique(choice)}
-	prefix,err,latency=attempt(remote,next,retryWait)
+	setup:=time.Since(retryStart).Round(time.Millisecond)
+ prefix,err,latency=attempt(remote,next,retryWait)
 	if len(prefix)>0 {
 		if prefix[0]==22||prefix[0]==23 {
 			p.routes.confirmedFallback(host,choice,next,latency)
 			p.tlsRecovered.Add(1)
+            p.journal.Add("VPN TLS OK",fmt.Sprintf("%s %s %s (%v) → %s %s (DNS+TCP %v, TLS %v)",host,firstAddr,choice,firstElapsed,addr,next,setup,latency.Round(time.Millisecond)))
             r.httpsAlternative.confirm(host,original,addr,time.Now())
 			failed=false
 		} else {r.httpsAlternative.invalidate(host,original,addr)}
@@ -102,5 +109,5 @@ func (p *Proxy) retryHello(r *running, remote net.Conn, dial dialFunc, addr, ori
     r.httpsAlternative.invalidate(host,original,addr)
 	p.routes.report(host,next,false,time.Now())
     p.routes.failedPair(host,choice,next,time.Now())
-	return remote,nil,fmt.Errorf("initial TLS (%s): %v; retry TLS (%s): %w",choice,oldErr,next,err)
+	return remote,nil,fmt.Errorf("initial TLS (%s, %s, %v): %v; retry TLS (%s, %s, DNS+TCP %v, TLS %v): %w",choice,firstAddr,firstElapsed,oldErr,next,addr,setup,latency.Round(time.Millisecond),err)
 }

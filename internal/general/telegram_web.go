@@ -19,14 +19,37 @@ type telegramWeb struct {
  tcpErrors,tlsErrors,certErrors,noTargets,verified atomic.Int64
  mu sync.Mutex
  pending chan struct{}
+ trace []string
+ host string
  origin, target string
  until time.Time
 }
 
 type webLookup func(context.Context,string,string)([]netip.Addr,error)
 
-func telegramWebCandidates(ctx context.Context, lookup webLookup, origin netip.Addr) []string {
- answers,err:=lookup(ctx,"ip","t.me")
+func (w *telegramWeb) name() string {
+ if w.host=="" {return "t.me"}
+ return w.host
+}
+
+func (w *telegramWeb) log(stage, target string, start time.Time, err error) {
+ result:="OK"
+ if err!=nil {result=err.Error()}
+ entry:=fmt.Sprintf("%s %s %s %dms %s",start.UTC().Format("15:04:05Z"),stage,target,time.Since(start).Milliseconds(),result)
+ w.mu.Lock()
+ defer w.mu.Unlock()
+ if len(w.trace)>=8 {w.trace=w.trace[1:]}
+ w.trace=append(w.trace,entry)
+}
+
+func (w *telegramWeb) candidates(ctx context.Context, lookup webLookup, origin netip.Addr) []string {
+ query:=func(family,name string) ([]netip.Addr,error) {
+  start:=time.Now()
+  ips,e:=lookup(ctx,family,name)
+  w.log("DoH",fmt.Sprintf("%s (%d)",name,len(ips)),start,e)
+  return ips,e
+ }
+ answers,err:=query("ip",w.name())
  if err!=nil || !dnsContainsOrigin(origin,answers) {return nil}
  var result []string
  seen:=map[netip.Addr]bool{origin.Unmap():true}
@@ -44,20 +67,42 @@ func telegramWebCandidates(ctx context.Context, lookup webLookup, origin netip.A
  }
  add(answers,false)
  if !netip.MustParsePrefix("149.154.160.0/20").Contains(origin.Unmap()) {return result}
- for _,name:=range []string{"telegram.me","telegram.org"} {
-  if len(result)>=4 || ctx.Err()!=nil {break}
-  if ips,e:=lookup(ctx,"ip4",name);e==nil {add(ips,true)}
+ // Bound all aliases together, reserving time for TCP and certificate checks.
+ aliases,cancel:=context.WithTimeout(ctx,850*time.Millisecond)
+ defer cancel()
+ replies:=make(chan []netip.Addr,3)
+ for _,name:=range []string{"telegram.me","telegram.org","t.me","www.t.me"} {
+  if name==w.name(){continue}
+  go func(){
+   start:=time.Now()
+   ips,e:=lookup(aliases,"ip4",name)
+   w.log("DoH",fmt.Sprintf("%s (%d)",name,len(ips)),start,e)
+   if e!=nil {ips=nil}
+   replies<-ips
+  }()
+ }
+ for i:=0;i<3 && len(result)<4;i++ {
+  select {
+  case ips:=<-replies: add(ips,true)
+  case <-aliases.Done():return result
+  }
  }
  return result
 }
 
 func (w *telegramWeb) summary() string {
- return fmt.Sprintf("t.me (резерв): нет кандидатов %d, ошибки TCP %d, TLS %d, сертификата %d, проверено успешно %d",
- w.noTargets.Load(),w.tcpErrors.Load(),w.tlsErrors.Load(),w.certErrors.Load(),w.verified.Load())
+ w.mu.Lock()
+ defer w.mu.Unlock()
+ msg:=fmt.Sprintf("%s (резерв): нет кандидатов %d, ошибки TCP %d, TLS %d, сертификата %d, проверено успешно %d",
+ w.name(),w.noTargets.Load(),w.tcpErrors.Load(),w.tlsErrors.Load(),w.certErrors.Load(),w.verified.Load())
+ for _,line:=range w.trace {msg+="\n  "+line}
+ return msg
 }
 
 func (w *telegramWeb) verify(ctx context.Context,dial dialFunc,target string) bool {
+ start:=time.Now()
  c,e:=dial(ctx,"tcp",target)
+ if ctx.Err()!=context.Canceled {w.log("TCP",target,start,e)}
  if e!=nil || c==nil {
   if c!=nil {c.Close()}
   if !errors.Is(ctx.Err(),context.Canceled){w.tcpErrors.Add(1)}
@@ -66,8 +111,11 @@ func (w *telegramWeb) verify(ctx context.Context,dial dialFunc,target string) bo
  defer c.Close()
  // Independent TLS probe, no HTTP request or client payload. The browser
  // establishes and authenticates its own TLS session on a fresh socket.
- probe:=tls.Client(c,&tls.Config{ServerName:"t.me",MinVersion:tls.VersionTLS12})
- if e=probe.HandshakeContext(ctx);e!=nil {
+ probe:=tls.Client(c,&tls.Config{ServerName:w.name(),MinVersion:tls.VersionTLS12})
+ start=time.Now()
+ e=probe.HandshakeContext(ctx)
+ if ctx.Err()!=context.Canceled {w.log("TLS",target,start,e)}
+ if e!=nil {
   if errors.Is(ctx.Err(),context.Canceled){return false}
   var cert *tls.CertificateVerificationError
   var hostname x509.HostnameError
@@ -96,7 +144,7 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
  w.mu.Unlock()
  probe,cancel:=context.WithTimeout(ctx,5*time.Second)
  defer cancel()
- candidates:=telegramWebCandidates(probe,lookup,ip)
+ candidates:=w.candidates(probe,lookup,ip)
  if len(candidates)==0 && ctx.Err()==nil {w.noTargets.Add(1)}
  results:=make(chan string,len(candidates))
  for _,candidate:=range candidates {
@@ -126,7 +174,9 @@ func (w *telegramWeb) connect(ctx context.Context,dial dialFunc,address string,l
  if target=="" {return nil,""}
  attempt,cancel:=context.WithTimeout(ctx,2*time.Second)
  defer cancel()
+ start:=time.Now()
  c,e:=dial(attempt,"tcp",target)
+ w.log("TCP relay",target,start,e)
  if e==nil&&c!=nil {return c,target}
  if c!=nil {c.Close()}
  w.forget(target)

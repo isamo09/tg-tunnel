@@ -2,6 +2,8 @@ package general
 
 import (
 	"context"
+ "fmt"
+ "sync/atomic"
 	"net"
 	"net/netip"
 	"sync"
@@ -15,7 +17,8 @@ import (
 // termination or payload replay. Rate limit DNS/dials per failed endpoint.
 type httpsAlternatives struct {
  lookup webLookup
- web telegramWeb
+ web,org telegramWeb
+ noBinding,empty,dualAttempts,dualConnected,dialFailures atomic.Int64
 	mu sync.Mutex
 	next map[string]time.Time
 	good map[string]cachedAlternative
@@ -96,8 +99,33 @@ func (a *httpsAlternatives) takeSpare(host,original,failed string,now time.Time)
  return v.address
 }
 
+func (a *httpsAlternatives) summary() string {
+ return fmt.Sprintf("HTTPS резерв: исходный IP отсутствует в DNS %d, нет других IP %d, TCP ошибки %d, смена семейства IP (TCP / попытки) %d / %d",
+ a.noBinding.Load(),a.empty.Load(),a.dialFailures.Load(),a.dualConnected.Load(),a.dualAttempts.Load())
+}
+
+func dualStackService(host string) bool {
+ return youtubeEndpoint(host) || match(host,"facebook.com") || match(host,"signal.org") || match(host,"whatsapp.net")
+}
+
+// Only cross families for an exact name whose fresh DNS answer includes
+// the client's original address. Keep one slot for a same-family fallback.
+func (a *httpsAlternatives) dualCandidates(host,port string,original netip.Addr,ips []netip.Addr,now time.Time) []netip.Addr {
+ same:=a.candidates(host,port,original,ips,now)
+ if !dualStackService(host) || !dnsContainsOrigin(original,ips) {return same}
+ for _,ip:=range ips {
+  ip=ip.Unmap()
+  if ip.Is4()==original.Unmap().Is4() || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone()!="" {continue}
+  if a.recentlyFailed(host,net.JoinHostPort(ip.String(),port),now){continue}
+  if len(same)>1 {same=same[:1]}
+  return append(same,ip)
+ }
+ return same
+}
+
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
 	if a.lookup==nil{return nil,""}
+ if host=="telegram.org" {return a.org.connect(ctx,dial,address,a.lookup)}
  if host=="t.me" {return a.web.connect(ctx,dial,address,a.lookup)}
  dest,port,e:=net.SplitHostPort(address)
 	if e!=nil{return nil,""}
@@ -132,18 +160,33 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
  query,cancel:=context.WithTimeout(ctx,4*time.Second)
 	family:="ip6"
 	if original.Unmap().Is4(){family="ip4"}
-	ips,e:=a.lookup(query,family,host)
+	if dualStackService(host){family="ip"}
+ ips,e:=a.lookup(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
- if boundServiceName(host) && !dnsContainsOrigin(original,ips) {return nil,""}
- candidates:=a.candidates(host,port,original,ips,time.Now())
+ if boundServiceName(host) && !dnsContainsOrigin(original,ips) {a.noBinding.Add(1);return nil,""}
+ candidates:=a.dualCandidates(host,port,original,ips,time.Now())
+ if len(candidates)==0 {a.empty.Add(1)}
  type outcome struct{c net.Conn;address string}
  results:=make(chan outcome,len(candidates))
  attempt,done:=context.WithTimeout(ctx,2*time.Second)
  defer done()
  for _,ip:=range candidates {
   address:=net.JoinHostPort(ip.String(),port)
-  go func(){c,e:=dial(attempt,"tcp",address);if e!=nil {if c!=nil{c.Close()};c=nil;if attempt.Err()==nil {a.invalidate(host,address,address)}};results<-outcome{c,address}}()
+  go func(){
+   cross:=ip.Is4()!=original.Unmap().Is4()
+   if cross {a.dualAttempts.Add(1)}
+   c,e:=dial(attempt,"tcp",address)
+   if e!=nil {
+    if c!=nil{c.Close()}
+    c=nil
+    if attempt.Err()!=context.Canceled && ctx.Err()==nil {
+     a.dialFailures.Add(1)
+     a.invalidate(host,address,address)
+    }
+   } else if cross && c!=nil {a.dualConnected.Add(1)}
+   results<-outcome{c,address}
+  }()
  }
  for remaining:=len(candidates);remaining>0;remaining--{
   res:=<-results
@@ -165,7 +208,9 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
  delete(a.failed,host+"|"+target)
  if target==original {return}
  family:=hostFamilyKey(host,original)
- if family==""||family!=hostFamilyKey(host,target){return}
+ if family=="" {return}
+ cross:=family!=hostFamilyKey(host,target)
+ if cross && (!dualStackService(host)||hostFamilyKey(host,target)==""){return}
  // An alternate confirmed through a previous exact-host DNS lookup may
  // also be used for other addresses of that hostname and address family.
  prior:=a.good[family]
@@ -174,10 +219,11 @@ func (a *httpsAlternatives) confirm(host,original,target string,now time.Time) {
   if len(a.good)>=512 {for k:=range a.good{delete(a.good,k);break}}
   candidate:=cachedAlternative{address:target,until:now.Add(30*time.Second)}
   a.good[key]=candidate
-  if !boundServiceName(host) {a.good[family]=candidate}
+  if !boundServiceName(host) && !cross {a.good[family]=candidate}
  }
 }
 func (a *httpsAlternatives) invalidate(host,original,target string) {
+ if host=="telegram.org" && original!=target {a.org.forget(target)}
  if host=="t.me" && original!=target {a.web.forget(target)}
  a.mu.Lock();defer a.mu.Unlock()
  if target!="" {
