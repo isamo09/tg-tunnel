@@ -165,7 +165,17 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
  if p.xray.enabled(){
   name:=r.dns.xcache.lookup(ip)
   if b!=nil && (port=="443"||port=="8443"||name!=""){
-   if sni:=failedDialNameBuffered(c,b);sni!=""{name=sni}
+   if sni:=failedDialNameBuffered(c,b);sni!=""{
+    name=sni
+   }else if name=="" && b.Buffered()>0{
+    // An ECH cover name may select the proxy but must not replace the destination.
+    hello,_:=b.Peek(b.Buffered())
+    if cover:=serverName(hello);p.xray.matches(cover){
+     p.selected.Add(1)
+     p.relayXray(r,c,b,network,address)
+     return
+    }
+   }
   }
   if name==""{name=ip}
   if p.xray.matches(name){
@@ -272,7 +282,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
       }
 					}
 					if port=="443"{err=fmt.Errorf("%w (TCP не установлен; TLS ещё не отправлен)",err)}else{err=fmt.Errorf("%w (TCP не установлен; данные приложения ещё не отправлены)",err)}
-  if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
+     if (contains(rules.Groups,"Telegram")||rules.AllTraffic||force) && failedHost=="" && core.UnknownTelegramDC(address){err=fmt.Errorf("%w; Telegram: точный DC неизвестен, WSS не выбран",err)}
 					msg:=err.Error()
 					p.lastTCPTimeout.Store(&msg)
 				}

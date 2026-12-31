@@ -56,5 +56,13 @@ func TestXrayTunnelNoDirectDial(t *testing.T){
  go tls.Client(a,&tls.Config{ServerName:"chatgpt.com"}).Handshake()
  l.(*net.TCPListener).SetDeadline(deadline)
  server,e:=l.Accept();if e!=nil{t.Fatal(e)};defer server.Close()
- if name:=failedDialName(server);name!="server.example.org"||direct.Load(){t.Fatal("unexpected route",name)}
+ server.SetDeadline(deadline)
+ // Inspect the outer handshake independently of lanNet's single-record SNI parser.
+ var outer string
+ listener:=tls.Server(server,&tls.Config{GetConfigForClient:func(hello *tls.ClientHelloInfo)(*tls.Config,error){
+  outer=hello.ServerName
+  return nil,io.EOF
+ }})
+ err:=listener.Handshake()
+ if outer!="server.example.org"||direct.Load(){t.Fatalf("outer SNI %q, direct %v, handshake: %v",outer,direct.Load(),err)}
 }
