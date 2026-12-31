@@ -220,6 +220,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	}
 	if blocked {
 		p.tcpDialDeferred.Add(1)
+  checkFailure(c,"TCP",fmt.Errorf("повтор для %s временно отложен",address))
   if port=="53"||port=="853" {return}
 		select {case <-r.ctx.Done():case <-time.After(time.Second):}
 		return
@@ -255,6 +256,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
      r.dialBackoff.refused(address,time.Now())
      if port=="853" {err=fmt.Errorf("%w; сервер отклонил DNS-over-TLS. Проверьте настройки частного DNS. Переход на открытый DNS отключён",err)}
     }
+    if network=="tcp" {checkFailure(c,"TCP",err)}
     if port == "53" || port == "853" {
     p.recordDNSError(err)
 			} else {
@@ -311,6 +313,7 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				probe.mu.Lock()
                 technique,elapsed:=probe.choice,time.Since(probe.began).Round(time.Millisecond)
                 probe.mu.Unlock()
+                checkFailure(c,"TLS",err)
                 p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s (%s, %s → %s, %v): %v",failedHost,technique,address,effectiveAddress,elapsed,err))
 			}
 			if err!=nil {closeBoth();return}
@@ -403,7 +406,8 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 					var err error
 					remote,prefix,err = p.retryHello(r,remote,dial,effectiveAddress,address,host,record,token,allowAlternate)
 					if err!=nil {
-						if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
+						checkFailure(c,"TLS",err)
+                        if r.ctx.Err()==nil {p.recordTLSFailure(fmt.Errorf("TUN TLS first response %s: %w",host,err))}
 						return
 					}
 					handled = true

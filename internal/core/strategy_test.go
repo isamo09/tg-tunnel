@@ -247,3 +247,15 @@ func TestMediaTriesSecondHostnameEarly(t *testing.T) {
 		t.Fatal("media fallback stuck on first hostname")
 	}
 }
+
+func TestDialHistoryOnlySkipsFailedTCPDestination(t *testing.T) {
+ var h dialHistory
+ addr:=&net.TCPAddr{IP:net.IPv4(192,0,2,1),Port:443}
+ h.remember(&net.OpError{Op:"read",Addr:addr,Err:context.DeadlineExceeded})
+ if _,ok:=h.failed.Load(addr.String());ok {t.Fatal("TLS read failure suppressed other techniques")}
+ h.remember(&net.OpError{Op:"dial",Addr:addr,Err:context.DeadlineExceeded})
+ if e:=h.dialer().Control("tcp4",addr.String(),nil);e==nil {t.Fatal("duplicate timeout not blocked")}
+ if _,ok:=h.failed.Load("192.0.2.2:443");ok {t.Fatal("unrelated address blocked")}
+ var fresh dialHistory
+ if _,ok:=fresh.failed.Load(addr.String());ok {t.Fatal("next connection inherited failure")}
+}

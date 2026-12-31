@@ -11,7 +11,7 @@ import (
 // Automatic selection is per hostname/IP, bounded and sticky. A first TLS
 // response is only a heuristic, not proof of successful HTTPS or DPI bypass.
 // No application bytes are replayed and active flows are never replaced.
-var techniques = []string{"direct", "records", "split", "records+split"}
+var techniques = []string{"direct", "records", "split", "records+split", "small-records"}
 
 type routeHistory struct {
 	choice, failures int

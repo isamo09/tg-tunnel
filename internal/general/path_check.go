@@ -3,6 +3,8 @@ package general
 import (
  "context"
  "crypto/tls"
+ "crypto/sha256"
+ "errors"
  "fmt"
  "net"
  "net/http"
@@ -11,6 +13,29 @@ import (
  "sync"
  "time"
 )
+
+// Attribute failures to the specific local test connection, not the last
+// failure on the device. Background apps may use the same hostname.
+type checkRelay struct {
+ net.Conn
+ failure chan string
+}
+
+func checkFailure(c net.Conn,stage string,err error) {
+ if relay,ok:=c.(*checkRelay);ok {
+  select {case relay.failure<-fmt.Sprintf("%s · %v",stage,err):default:}
+ }
+}
+
+func (p *Proxy) checkForwarded(ctx context.Context,host,addr string,limit time.Duration) string {
+ failure:=make(chan string,1)
+ result:=checkHTTPS(ctx,host,func(ctx context.Context,network,target string)(net.Conn,error){
+  client,relay:=net.Pipe()
+  go p.ForwardTCP(&checkRelay{relay,failure},target,false)
+  return client,nil
+ },addr,limit)
+ select {case reason:=<-failure:return reason;default:return result}
+}
 
 // CheckPaths compares the same DNS answer over the protected physical
 // dialer and the normal VPN forwarding engine. No redirects, cookies or
@@ -35,12 +60,8 @@ func (p *Proxy) CheckPaths() string {
     if !ip.IsGlobalUnicast() || ip.IsPrivate() || !ip.Is4(){continue}
     addr:=net.JoinHostPort(ip.String(),"443")
     direct:=checkHTTPS(ctx,host,dial,addr,6*time.Second)
-    via:=checkHTTPS(ctx,host,func(ctx context.Context,network,target string)(net.Conn,error){
-     client,relay:=net.Pipe()
-     go p.ForwardTCP(relay,target,false)
-     return client,nil
-    },addr,12*time.Second)
-    lines[i]=fmt.Sprintf("%s · %s\nНапрямую: %s\nЧерез ядро VPN (со стороны клиента): %s",host,ip,direct,via)
+    via:=p.checkForwarded(ctx,host,addr,12*time.Second)
+    lines[i]=fmt.Sprintf("%s · %s\nНапрямую: %s\nЧерез ядро VPN: %s",host,ip,direct,via)
     return
    }
    lines[i]=host+" · DoH без публичного IPv4"
@@ -74,6 +95,11 @@ func checkHTTPS(ctx context.Context,host string,dial dialFunc,addr string,limit 
  resp,e:=client.Do(req)
  elapsed:=time.Since(start).Round(time.Millisecond)
  if e!=nil {
+  var cert *tls.CertificateVerificationError
+  if errors.As(e,&cert) && len(cert.UnverifiedCertificates)>0 {
+   leaf:=cert.UnverifiedCertificates[0]
+   return fmt.Sprintf("TLS %v · сертификат отклонён (%v), издатель %q, SHA-256 %x",elapsed,cert.Err,leaf.Issuer.CommonName,sha256.Sum256(leaf.Raw))
+  }
   mu.Lock()
   defer mu.Unlock()
   return fmt.Sprintf("%s %v · %v",stage,elapsed,e)

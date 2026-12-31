@@ -109,11 +109,8 @@ func TestDegradedLinkTelegramTCPTimeout(t *testing.T) {
   <-ctx.Done()
   return nil,ctx.Err()
  })
- result:=checkHTTPS(context.Background(),"t.me",func(_ context.Context,_,target string)(net.Conn,error){
-  client,relay:=net.Pipe()
-  go p.ForwardTCP(relay,target,true)
-  return client,nil
- },"149.154.167.99:443",8*time.Second)
+ result:=p.checkForwarded(context.Background(),"t.me","149.154.167.99:443",8*time.Second)
+ if !strings.HasPrefix(result,"TCP ·") {t.Fatalf("wrong stage: %s",result)}
  log:=p.ErrorJournal()
  if strings.Contains(result,"HTTP ")||!strings.Contains(log,"TCP не установлен")||p.Status().TCPDialTimeouts!=1||p.Status().TLSRetries!=0 {
   t.Fatalf("%s %s",result,log)

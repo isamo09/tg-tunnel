@@ -265,12 +265,14 @@ type running struct {
 	stopped bool
 }
 
+const telegramEdge = "149.154.167.220"
+
 func New(port int, r Rules) (*Proxy, error) {
 	r, e := Normalize(r)
 	if e != nil {
 		return nil, e
 	}
-	tg,e:=core.New(core.Config{DCIPs:map[int]string{2:"149.154.167.220",4:"149.154.167.220"}})
+	tg,e:=core.New(core.Config{DCIPs:map[int]string{2:telegramEdge,4:telegramEdge}})
 	if e!=nil {return nil,e}
 	p := &Proxy{telegram:tg,rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.preferTCP.Store(r.PreferTCP)
@@ -402,6 +404,8 @@ func (p *Proxy) Start() error {
   if !active{return nil,context.Canceled}
   return dial(ctx,network,address)
  })
+ r.httpsAlternative.web.edge=netip.MustParseAddr(telegramEdge)
+ r.httpsAlternative.org.edge=r.httpsAlternative.web.edge
  r.httpsAlternative.web.noV6=r.httpsAlternative.missingV6
  r.httpsAlternative.org.noV6=r.httpsAlternative.missingV6
  r.httpsAlternative.org.host="telegram.org"
@@ -706,6 +710,20 @@ func firstTLS(r *bufio.Reader, w io.Writer, tech string) (int, bool, error) {
 	}
 	if b[5] != 1 || tech == "direct" {
 		return len(b), false, all(w, b)
+	}
+	// Bound individual TLS record sizes on paths where large ClientHello
+	// records repeatedly stall. Never rewrite a partial handshake.
+	if tech == "small-records" && singleClientHello(b) {
+		for payload := b[5:]; len(payload)>0; {
+			n := min(512,len(payload))
+			record := make([]byte,n+5)
+			copy(record,b[:3])
+			binary.BigEndian.PutUint16(record[3:5],uint16(n))
+			copy(record[5:],payload[:n])
+			if err:=all(w,record);err!=nil {return len(b),false,err}
+			payload=payload[n:]
+		}
+		return len(b),size>512,nil
 	}
 	cut := size / 2
 	// Modern ClientHello can carry large key shares after the SNI extension.

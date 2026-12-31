@@ -21,6 +21,7 @@ type telegramWeb struct {
  pending chan struct{}
  trace []string
  host string
+ edge netip.Addr
  noV6 func(time.Time)bool
  origin, target string
  until time.Time
@@ -92,6 +93,11 @@ func (w *telegramWeb) candidates(ctx context.Context, lookup webLookup, origin n
   case <-aliases.Done():return result
   }
  }
+ // The configured Telegram edge is only a candidate, never a DC
+ // mapping. Require the exact web name's chain before forwarding.
+ if len(result)<4 && w.edge.IsValid() {
+  add([]netip.Addr{w.edge},true)
+ }
  return result
 }
 
@@ -105,6 +111,11 @@ func (w *telegramWeb) summary() string {
 }
 
 func (w *telegramWeb) verify(ctx context.Context,dial dialFunc,target string) bool {
+ if w.edge.IsValid() && target==netip.AddrPortFrom(w.edge,443).String() {
+  var cancel context.CancelFunc
+  ctx,cancel=context.WithTimeout(ctx,2200*time.Millisecond)
+  defer cancel()
+ }
  start:=time.Now()
  c,e:=dial(ctx,"tcp",target)
  if ctx.Err()!=context.Canceled {w.log("TCP",target,start,e)}

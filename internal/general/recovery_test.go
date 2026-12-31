@@ -110,3 +110,12 @@ func TestRecoveryTelegramSlowAlias(t *testing.T) {
  dial:=func(context.Context,string,string)(net.Conn,error){return nil,context.DeadlineExceeded}
  if w.verify(ctx,dial,target) || !strings.Contains(w.summary(),"TCP "+target) {t.Fatal(w.summary())}
 }
+
+func TestCheckRejectsUnknownCertificate(t *testing.T) {
+ server:=httptest.NewTLSServer(nil)
+ defer server.Close()
+ report:=checkHTTPS(context.Background(),"example.com",func(ctx context.Context,network,addr string)(net.Conn,error){
+  return (&net.Dialer{}).DialContext(ctx,"tcp",server.Listener.Addr().String())
+ },"192.0.2.1:443",3*time.Second)
+ if !strings.Contains(report,"сертификат отклонён")||!strings.Contains(report,"SHA-256") {t.Fatal(report)}
+}

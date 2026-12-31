@@ -57,3 +57,16 @@ func TestTelegramWebRejectsUntrustedTLS(t *testing.T) {
  if w.verify(ctx,dial,"149.154.167.100:443"){t.Fatal("untrusted certificate accepted")}
  if w.certErrors.Load()!=1||w.tcpErrors.Load()!=0 {t.Fatal(w.summary())}
 }
+
+func TestOnlyOneIPv4TelegramWeb(t *testing.T) {
+ ip:=netip.MustParseAddr
+ w:=telegramWeb{edge:ip(telegramEdge),noV6:func(time.Time)bool{return true}}
+ lookup:=func(_ context.Context,_,_ string)([]netip.Addr,error){
+  return []netip.Addr{ip("149.154.167.99")},nil
+ }
+ candidates:=w.candidates(context.Background(),lookup,ip("149.154.167.99"))
+ if len(candidates)!=1||candidates[0]!=telegramEdge+":443" {t.Fatal(candidates)}
+ if got:=w.resolve(context.Background(),"149.154.167.99:443",lookup,func(context.Context,string)bool{return false});got!="" {
+  t.Fatal("unverified edge used",got)
+ }
+}

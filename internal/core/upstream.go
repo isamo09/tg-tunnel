@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+ "errors"
+ "syscall"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
@@ -30,6 +32,34 @@ func domains(r route) []string {
 	}
 	return []string{h}
 }
+// Within one automatic selection, a TCP timeout invalidates the resolved
+// IP:port, not all DNS answers and not other DCs. Never cache TLS errors.
+type dialHistory struct {
+	failed sync.Map
+}
+
+func (h *dialHistory) remember(e error) {
+	var op *net.OpError
+	if errors.As(e,&op) && op.Op=="dial" && op.Addr!=nil &&
+		(op.Timeout() || errors.Is(e,syscall.ENETUNREACH) || errors.Is(e,syscall.ECONNREFUSED)) {
+		h.failed.Store(op.Addr.String(),e)
+	}
+}
+
+func (h *dialHistory) dialer() *net.Dialer {
+	d:=netpath.Dialer()
+	if h==nil {return d}
+	control:=d.Control
+	d.Control=func(network,address string,raw syscall.RawConn) error {
+		if e,found:=h.failed.Load(address);found {
+			return fmt.Errorf("адрес уже недоступен в этой попытке: %v",e)
+		}
+		if control==nil{return nil}
+		return control(network,address,raw)
+	}
+	return d
+}
+
 func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
 	defer cancel()
@@ -58,6 +88,8 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 		started time.Time
 		err     error
 	}
+	var history *dialHistory
+	if p.RouteMode()=="auto" {history=new(dialHistory)}
 	results := make(chan outcome, len(choices))
 	next, active := 0, 0
 	launch := func() {
@@ -80,7 +112,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 				}
 			} else {
 				var ws *wsWire
-				ws, e = dialWSStrategy(attempt, "wss://"+s.domain+path, s, nil)
+				ws, e = dialWSWithHistory(attempt, "wss://"+s.domain+path, s, nil,history)
 				if e == nil {
 					w = ws
 				}
@@ -131,7 +163,7 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 				return &trackedWire{wire: res.w, a: &p.selectRoute, r: r, s: res.s, since: res.started}, res.kind, nil
 			}
 			sticky = false
-			last = res.err
+			last = fmt.Errorf("%s: %w",res.s.name,res.err)
 			if ctx.Err() == nil {
 				p.selectRoute.observe(r, res.s, time.Now(), 0, 0, true)
 			}
@@ -152,6 +184,10 @@ func dialWSRoots(ctx context.Context, endpoint, ip string, roots *x509.CertPool)
 var wsWritePool sync.Pool
 
 func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x509.CertPool) (*wsWire, error) {
+	return dialWSWithHistory(ctx,endpoint,s,roots,nil)
+}
+
+func dialWSWithHistory(ctx context.Context, endpoint string, s strategy, roots *x509.CertPool,history *dialHistory) (*wsWire,error) {
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	if s.tls12 {
 		tlsCfg.MaxVersion = tls.VersionTLS12
@@ -171,8 +207,9 @@ func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x50
 		if s.network != "" {
 			network = s.network
 		}
-		c, e := netpath.Dialer().DialContext(ctx, network, addr)
+		c, e := history.dialer().DialContext(ctx, network, addr)
 		if e != nil {
+			if history!=nil && !errors.Is(e,context.Canceled){history.remember(e)}
 			return nil, e
 		}
 		if s.split {

@@ -303,3 +303,21 @@ func TestTelegramHTTPSWithECH(t *testing.T) {
   if got:=routingName(helloWithECH(t,host));got!="" {t.Fatalf("accepted unrelated name %q",got)}
  }
 }
+
+func TestSmallRecordsExactHandshake(t *testing.T) {
+ b:=make([]byte,2053)
+ copy(b,[]byte{22,3,1,8,0,1,0,7,252})
+ for i:=9;i<len(b);i++{b[i]=byte(i)}
+ var out bytes.Buffer
+ _,changed,err:=firstTLS(bufio.NewReader(bytes.NewReader(b)),&out,"small-records")
+ if err!=nil || !changed {t.Fatal(err)}
+ var joined []byte
+ for out.Len()>0 {
+  header:=out.Next(5)
+  if len(header)!=5 || !bytes.Equal(header[:3],b[:3]) {t.Fatal("header")}
+  n:=int(binary.BigEndian.Uint16(header[3:]))
+  if n==0||n>512||n>out.Len(){t.Fatal("invalid TLS record",n)}
+  joined=append(joined,out.Next(n)...)
+ }
+ if !bytes.Equal(joined,b[5:]){t.Fatal("ClientHello changed")}
+}
