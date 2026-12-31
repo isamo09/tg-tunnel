@@ -20,6 +20,7 @@ type routeHistory struct {
 	probeToken uint64
 	probeUntil, probeCooldown time.Time
 	probeMisses int
+	burstIndex int
 }
 type autoRoutes struct {
 	mu                            sync.Mutex
@@ -52,12 +53,41 @@ func (a *autoRoutes) pick(host string) string {
 	a.last = techniques[h.choice]
 	return techniques[h.choice]
 }
+// Spread existing concurrent requests over different techniques after a
+// failure. No extra sockets or replay. A successful response pins the winner.
+func (a *autoRoutes) concurrentChoice(host, fallback string) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	h, ok := a.hosts[host]
+	if !ok || h.confirmed || (h.failures == 0 && h.probeMisses == 0 && h.changed.IsZero()) {
+		return fallback
+	}
+	h.burstIndex = (h.burstIndex + 1) % len(techniques)
+	a.hosts[host] = h
+	return techniques[(h.choice+h.burstIndex)%len(techniques)]
+}
+
 func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	h, ok := a.hosts[host]
-	if !ok || techniques[h.choice] != choice {
+	if !ok {
 		return
+	}
+	if techniques[h.choice] != choice {
+		if !success || h.confirmed {
+			return
+		}
+		for i, candidate := range techniques {
+			if candidate == choice {
+				h.choice, h.changed = i, now
+				a.switches++
+				break
+			}
+		}
+		if techniques[h.choice] != choice {
+			return
+		}
 	}
 	if success {
 		a.successes++
@@ -77,8 +107,7 @@ func (a *autoRoutes) report(host, choice string, success bool, now time.Time) {
 			h.failures = 0
 			h.changed = now
             h.confirmed = false
-            h.probeCooldown=time.Time{}
-            h.probeMisses=0
+            // A change of technique is not evidence of recovery.
 		}
 	}
 	a.hosts[host] = h
@@ -199,7 +228,7 @@ func (a *autoRoutes) confirmedFallback(host, failed, next string, latency time.D
 	h, ok := a.hosts[host]
 	if !ok { return }
 	current := techniques[h.choice]
-	if current != failed && current != next { return }
+	if current != failed && current != next || h.confirmed && current != next && h.failures == 0 { return }
 	if current != next {
 		for i,t := range techniques {
 			if t == next {
@@ -285,7 +314,6 @@ func (a *autoRoutes) failedPair(host,first,last string,now time.Time) {
    next:=(i+1)%len(techniques)
    if next==h.choice{return}
    h.choice=next;h.failures=0;h.changed=now
-   h.probeCooldown=time.Time{};h.probeMisses=0
    a.switches++;a.hosts[host]=h;return
   }
  }

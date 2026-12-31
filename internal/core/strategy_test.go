@@ -223,3 +223,27 @@ func TestOlderSessionCannotEraseCooldown(t *testing.T) {
  a.observeSince(r,s,began.Add(7*time.Second),began.Add(6*time.Second),time.Millisecond,0,false)
  if !a.sticky(r,s,began.Add(7*time.Second)){t.Fatal("fresh session cannot recover")}
 }
+
+func TestOnlyOneRecoveryDialPerDC(t *testing.T) {
+	var a selector
+	now := time.Now()
+	r := route{dc: 1}
+	ss := []strategy{{name: "DNS"}, {name: "IPv4"}}
+	for _, s := range ss { a.observe(r, s, now, 0, 0, true) }
+	_, probe := a.beginDial(r, ss, now)
+	if probe == nil { t.Fatal("no recovery probe") }
+	if got, _ := a.beginDial(r, ss, now); len(got) != 0 { t.Fatal("duplicate dial") }
+	if got, _ := a.beginDial(route{dc: 2}, ss, now); len(got) != 2 { t.Fatal("other DC limited") }
+	a.endDial(r, probe)
+	if got, _ := a.beginDial(r, ss, now); len(got) != 0 { t.Fatal("failure storm") }
+	if got, _ := a.beginDial(r, ss, now.Add(time.Minute)); len(got) != 2 { t.Fatal("did not recover") }
+}
+
+func TestMediaTriesSecondHostnameEarly(t *testing.T) {
+	p, err := New(Config{})
+	if err != nil { t.Fatal(err) }
+	ss := p.strategies(route{dc: 1, media: true})
+	if len(ss) < 2 || ss[0].domain == ss[1].domain {
+		t.Fatal("media fallback stuck on first hostname")
+	}
+}

@@ -2,7 +2,6 @@ package com.example.tgtunnel;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.Dialog;
 import android.net.VpnService;
 import android.content.res.ColorStateList;
@@ -50,7 +49,7 @@ public final class MainActivity extends Activity {
         boolean general=isGeneral();status.setTextColor(active?(general?0xffd1b3f6:ACCENT):MUTED);serviceButton.setText(TunnelService.stopping?"Остановка…":"Выйти из службы");serviceButton.setVisibility(active||starting||TunnelService.transition||TunnelService.stopping?View.VISIBLE:View.GONE);serviceButton.setEnabled(!TunnelService.stopping);emptyButton.setEnabled(!starting&&!TunnelService.stopping&&!TunnelService.transition);emptyButton.setText(starting?"Запуск…":general?"Запустить Локальный VPN":"Запустить прокси");
         boolean transitioning=starting||TunnelService.transition;
         if(transitioning!=wasTransition){wasTransition=transitioning;emptyButton.animate().cancel();if(transitioning&&android.animation.ValueAnimator.areAnimatorsEnabled()){emptyButton.animate().alpha(.58f).setDuration(350).withEndAction(()->{if(wasTransition)emptyButton.animate().alpha(1f).setDuration(650).start();}).start();}else emptyButton.setAlpha(1f);}
-        String progress=Mobile.updateProgress();if(!progress.isEmpty()){updateInfo.setText(progress);webUpdateStatus=progress;}
+        String progress=Mobile.updateProgress();if(!progress.isEmpty()){updateInfo.setText(progress);if(progressLabel!=null)progressLabel.setText(progress);webUpdateStatus=progress;}
         if(visible&&!busy&&SystemClock.elapsedRealtime()-lastCheck>30*60*1000L)check(false);
         handler.postDelayed(this,750);
     }};
@@ -325,8 +324,8 @@ public final class MainActivity extends Activity {
         LinearLayout settingsWrapper=new LinearLayout(this);settingsWrapper.setOrientation(1);ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(c);settingsWrapper.addView(settingsScroll);Dialog dialog=styledDialog(settingsWrapper,false);TextView close=button("Закрыть",false);
         LinearLayout notificationRow=settingsRow("Расширенное уведомление","Кнопки TG, VPN и выхода в уведомлении службы. Если Android разрешит смахнуть панель, служба восстановит её по сигналу системы.");
         Switch notification=settingsSwitch(modePrefs.getBoolean("rich_notification",true));notificationRow.addView(notification);addSettingsRow(c,notificationRow);notificationRow.setOnClickListener(v->notification.toggle());notification.setOnCheckedChangeListener((b,on)->modePrefs.edit().putBoolean("rich_notification",on).apply());
-        LinearLayout pin=settingsRow("Закрепить lanNet в шторке","Плитка показывает состояние VPN и TG и открывает управление. Она остаётся после очистки уведомлений.");
-        pin.addView(text("＋",22,MUTED,true));
+        LinearLayout pin=settingsRow("Добавить плитку lanNet","Плитка показывает состояние VPN и TG и открывает управление. Она остаётся после очистки уведомлений.");
+        pin.addView(text("＋",24,updateAccent(),true));
         addSettingsRow(c,pin);
         pin.setOnClickListener(v->{
             if(Build.VERSION.SDK_INT>=33){
@@ -356,9 +355,107 @@ public final class MainActivity extends Activity {
         save.setOnClickListener(v->{try{JSONObject p=new JSONObject();for(int i=0;i<4;i++){String raw=fields[i].getText().toString();p.put(keys[i],raw.isEmpty()?0:Integer.parseInt(raw));}save.setEnabled(false);String raw=p.toString();new Thread(()->{try{Mobile.savePorts(profile(),raw);runOnUiThread(()->{dialog.dismiss();Toast.makeText(this,"Порты сохранены. Перезапустите службу.",Toast.LENGTH_LONG).show();});}catch(Exception e){runOnUiThread(()->{save.setEnabled(true);Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();});}},"ports-save").start();}catch(Exception e){Toast.makeText(this,"Введите корректные порты",Toast.LENGTH_LONG).show();}});
     }
     private String channel(){return prefs.getString("channel",Mobile.defaultChannel());}
-    private void updateSettings(){LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(dp(22),dp(12),dp(22),dp(8));content.addView(text("Канал обновлений",15,TEXT,true));RadioGroup group=new RadioGroup(this);RadioButton stable=new RadioButton(this);stable.setText("Релизы — стабильные версии");stable.setId(View.generateViewId());RadioButton preview=new RadioButton(this);preview.setText("Все версии — релизы и пререлизы");preview.setId(View.generateViewId());group.addView(stable);group.addView(preview);group.check(channel().equals("stable")?stable.getId():preview.getId());content.addView(group);Switch automatic=new Switch(this);automatic.setText("Автоматически скачивать обновления");automatic.setChecked(prefs.getBoolean("auto",false));content.addView(automatic);TextView note=text("Android всегда запрашивает подтверждение установки. Понижение версии автоматически не выполняется.",13,MUTED,false);content.addView(note);new AlertDialog.Builder(this).setTitle("Обновления").setView(content).setNegativeButton("Закрыть",null).setPositiveButton("Проверить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).setNeutralButton("Сохранить",(d,w)->{prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable.getId()?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();check(true);}).show();}
-    private String offeredInActivity=""; private void check(boolean manual){if(busy)return;busy=true;lastCheck=SystemClock.elapsedRealtime();updateInfo.setText("Проверка…");String selected=channel();new Thread(()->{try{JSONObject result=new JSONObject(manual?Mobile.checkChannelFresh(selected):Mobile.checkChannel(selected));runOnUiThread(()->{if(isDestroyed())return;busy=false;String latest=result.optString("latest");boolean available=result.optBoolean("available");prefs.edit().putString("lastChecked",result.optString("checkedAt")).apply();updateInfo.setText(available?"Доступна "+latest:Mobile.currentVersion());if(!visible||!selected.equals(channel()))return;if(!manual&&available&&latest.equals(offeredInActivity))return;if(!manual&&available){offeredInActivity=latest;if(prefs.getBoolean("auto",false)&&!result.optString("download").isEmpty()){download(selected,latest,false,true);return;}}if(manual||available){AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("Обновления").setMessage(latest.isEmpty()?"В этом канале пока нет публикаций":available?"Доступна "+latest+"\nУстановлена "+Mobile.currentVersion():"Новых версий нет. Последняя: "+latest).setNegativeButton("Позже",null);if(available&&!result.optString("download").isEmpty())dialog.setPositiveButton("Установить",(d,w)->download(selected,latest));else if(!latest.isEmpty()&&!latest.equals(Mobile.currentVersion()))dialog.setPositiveButton("Открыть релиз",(d,w)->openExternal(Uri.parse(result.optString("url"))));dialog.show();}});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;updateInfo.setText(Mobile.currentVersion());if(manual)Toast.makeText(this,"Не удалось проверить обновления",Toast.LENGTH_LONG).show();});}},"update-check").start();}
-    private String pendingVersion=""; private void download(String selected,String latest){download(selected,latest,false);} private void download(String selected,String latest,boolean candidate){download(selected,latest,candidate,false);} private void download(String selected,String latest,boolean candidate,boolean prefetch){if(busy)return;busy=true;webUpdateStatus="Загрузка и проверка APK…";updateInfo.setText("Загрузка…");new Thread(()->{try{File stage=new File(candidate?Mobile.downloadCandidate(selected,getFilesDir().getAbsolutePath(),latest):Mobile.downloadUpdate(selected,getFilesDir().getAbsolutePath(),latest));File dest=new File(getFilesDir(),"verified-update.apk");validateUpdate(stage);if(!stage.renameTo(dest)){stage.delete();throw new IllegalStateException("Не удалось сохранить APK");}runOnUiThread(()->{if(isDestroyed())return;busy=false;pendingVersion=latest;webUpdateStatus="Подпись, пакет и versionCode совместимы: "+latest;updateInfo.setText("Готово: "+latest);if(visible){if(prefetch)new AlertDialog.Builder(this).setTitle("Обновление готово").setMessage(latest+" скачано и проверено. Установить сейчас?").setNegativeButton("Позже",(d,w)->pendingVersion="").setOnCancelListener(d->pendingVersion="").setPositiveButton("Установить",(d,w)->install()).show();else install();}else if(prefetch)pendingVersion="";});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;busy=false;webUpdateStatus=e.getMessage()==null?"Ошибка проверки APK":e.getMessage();updateInfo.setText("APK несовместим или недоступен");if(current.isEmpty())Toast.makeText(this,webUpdateStatus,Toast.LENGTH_LONG).show();});}},"update-download").start();}
+    private int updateAccent(){return isGeneral()?PURPLE:ACCENT;}
+    private final class UpdateCard {
+        final LinearLayout body=new LinearLayout(MainActivity.this);
+        final Dialog dialog;
+        UpdateCard(String title,String message){
+            LinearLayout frame=new LinearLayout(MainActivity.this);
+            frame.setBackground(shape(CARD,LINE,22));
+            ScrollView scroll=new ScrollView(MainActivity.this);
+            frame.addView(scroll,lp(-1,-2));
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setPadding(dp(22),dp(22),dp(22),dp(20));
+            scroll.addView(body);
+            body.addView(text("lanNet  ·  "+Mobile.currentVersion(),13,updateAccent(),true));
+            TextView heading=text(title,23,TEXT,true);
+            heading.setPadding(0,dp(8),0,dp(12));
+            body.addView(heading);
+            if(!message.isEmpty())body.addView(text(message,15,MUTED,false));
+            dialog=styledDialog(frame,false);
+        }
+        void action(String label,boolean primary,Runnable task){
+            TextView view=button(label,primary);
+            if(primary){
+                view.setBackground(shape(updateAccent(),0,13));
+                view.setTextColor(isGeneral()?PURPLE_INK:INK);
+            }
+            LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(-1,-2);
+            params.topMargin=dp(primary?18:9);
+            body.addView(view,params);
+            view.setOnClickListener(v->{dialog.dismiss();if(task!=null)task.run();});
+        }
+        void show(){
+            if(visible&&!isFinishing()&&!isDestroyed())dialog.show();
+        }
+    }
+    private void updateError(String message){
+        if(!visible)return;
+        UpdateCard card=new UpdateCard("Обновление не удалось",message);
+        card.action("Закрыть",true,null);
+        card.show();
+    }
+    private Dialog progressDialog;
+    private TextView progressLabel;
+    private void showProgress(String label){
+        if(!visible)return;
+        UpdateCard card=new UpdateCard(label,"");
+        ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+        bar.setIndeterminate(true);
+        bar.setIndeterminateTintList(ColorStateList.valueOf(updateAccent()));
+        card.body.addView(bar,lp(-1,dp(12)));
+        progressLabel=text("Можно продолжать пользоваться lanNet",14,MUTED,false);
+        progressLabel.setPadding(0,dp(12),0,0);
+        card.body.addView(progressLabel);
+        card.action("Скрыть",false,null);
+        progressDialog=card.dialog;
+        card.show();
+    }
+    private void hideProgress(){
+        if(progressDialog!=null)progressDialog.dismiss();
+        progressDialog=null;
+        progressLabel=null;
+    }
+    private void updateSettings(){
+        UpdateCard card=new UpdateCard("Обновления","Канал обновлений");
+        RadioGroup group=new RadioGroup(this);
+        for(String label:new String[]{"Только стабильные релизы","Релизы и пререлизы"}){
+            RadioButton radio=new RadioButton(this);
+            radio.setText(label);
+            radio.setTextColor(TEXT);
+            radio.setTextSize(15);
+            radio.setMinHeight(dp(48));
+            radio.setButtonTintList(ColorStateList.valueOf(updateAccent()));
+            radio.setId(View.generateViewId());
+            group.addView(radio);
+        }
+        int stable=group.getChildAt(0).getId();
+        group.check(channel().equals("stable")?stable:group.getChildAt(1).getId());
+        card.body.addView(group);
+        Switch automatic=settingsSwitch(prefs.getBoolean("auto",false));
+        LinearLayout row=settingsRow("Автозагрузка","Android запросит подтверждение перед установкой.");
+        row.addView(automatic);
+        row.setOnClickListener(v->automatic.toggle());
+        addSettingsRow(card.body,row);
+        Runnable save=()->prefs.edit().putString("channel",group.getCheckedRadioButtonId()==stable?"stable":"prerelease").putBoolean("auto",automatic.isChecked()).apply();
+        card.action("Сохранить и проверить",true,()->{save.run();check(true);});
+        card.action("Сохранить",false,save);
+        card.action("Отмена",false,null);
+        card.show();
+    }
+    private String offeredInActivity=""; private void check(boolean manual){if(busy)return;busy=true;if(manual)showProgress("Проверяем обновления");lastCheck=SystemClock.elapsedRealtime();updateInfo.setText("Проверка…");String selected=channel();new Thread(()->{try{JSONObject result=new JSONObject(manual?Mobile.checkChannelFresh(selected):Mobile.checkChannel(selected));runOnUiThread(()->{if(isDestroyed())return;hideProgress();busy=false;String latest=result.optString("latest");boolean available=result.optBoolean("available");prefs.edit().putString("lastChecked",result.optString("checkedAt")).apply();updateInfo.setText(available?"Доступна "+latest:Mobile.currentVersion());if(!visible||!selected.equals(channel()))return;if(!manual&&available&&latest.equals(offeredInActivity))return;if(!manual&&available){offeredInActivity=latest;if(prefs.getBoolean("auto",false)&&!result.optString("download").isEmpty()){download(selected,latest,false,true);return;}}if(manual||available){UpdateCard card=new UpdateCard(available?"Доступна "+latest:"Обновления",
+                    latest.isEmpty()?"В этом канале пока нет публикаций":available?"Загрузить обновление и проверить подпись APK?":"Последняя версия в канале — "+latest);
+                if(available&&!result.optString("download").isEmpty())card.action("Загрузить",true,()->download(selected,latest));
+                else if(!latest.isEmpty()&&!latest.equals(Mobile.currentVersion()))card.action("Открыть релиз",true,()->openExternal(Uri.parse(result.optString("url"))));
+                card.action(available?"Позже":"Закрыть",false,null);
+                card.show();}});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;hideProgress();busy=false;updateInfo.setText(Mobile.currentVersion());if(manual)updateError("Не удалось проверить обновления. Проверьте подключение и повторите попытку.");});}},"update-check").start();}
+    private String pendingVersion=""; private void download(String selected,String latest){download(selected,latest,false);} private void download(String selected,String latest,boolean candidate){download(selected,latest,candidate,false);} private void download(String selected,String latest,boolean candidate,boolean prefetch){if(busy)return;busy=true;if(!prefetch)showProgress("Загружаем и проверяем APK");webUpdateStatus="Загрузка и проверка APK…";updateInfo.setText("Загрузка…");new Thread(()->{try{File stage=new File(candidate?Mobile.downloadCandidate(selected,getFilesDir().getAbsolutePath(),latest):Mobile.downloadUpdate(selected,getFilesDir().getAbsolutePath(),latest));File dest=new File(getFilesDir(),"verified-update.apk");validateUpdate(stage);if(!stage.renameTo(dest)){stage.delete();throw new IllegalStateException("Не удалось сохранить APK");}runOnUiThread(()->{if(isDestroyed())return;hideProgress();busy=false;pendingVersion=latest;webUpdateStatus="Подпись, пакет и versionCode совместимы: "+latest;updateInfo.setText("Готово: "+latest);if(visible){if(prefetch){
+                pendingVersion="";
+                UpdateCard card=new UpdateCard("Обновление готово",latest+" скачано и проверено. Установить сейчас?");
+                card.action("Установить",true,()->{pendingVersion=latest;install();});
+                card.action("Позже",false,null);
+                card.show();
+            }else install();}else if(prefetch)pendingVersion="";});}catch(Exception e){runOnUiThread(()->{if(isDestroyed())return;hideProgress();busy=false;webUpdateStatus=e.getMessage()==null?"Ошибка проверки APK":e.getMessage();updateInfo.setText("APK несовместим или недоступен");if(!prefetch)updateError(webUpdateStatus);});}},"update-download").start();}
     private long versionCode(PackageInfo p){return Build.VERSION.SDK_INT>=28?p.getLongVersionCode():p.versionCode;}
     private Signature[] signatures(PackageInfo p){return Build.VERSION.SDK_INT>=28?(p.signingInfo==null?null:p.signingInfo.getApkContentsSigners()):p.signatures;}
     private void validateUpdate(File apk) throws Exception {
@@ -370,11 +467,23 @@ public final class MainActivity extends Activity {
         if(a==null||b==null||a.length==0||!new HashSet<>(Arrays.asList(a)).equals(new HashSet<>(Arrays.asList(b)))){apk.delete();throw new IllegalStateException("Подписи APK не совпадают. Обновление поверх этой версии невозможно. Нужен прежний ключ подписи.");}
         if(versionCode(archive)<=versionCode(installed)){apk.delete();throw new IllegalStateException("Android не разрешает откат без удаления: versionCode APK "+versionCode(archive)+", установлен "+versionCode(installed)+". Нужна сборка с более высоким versionCode и прежней подписью.");}
     }
-    private boolean waitingPermission=false; private void install(){if(!getPackageManager().canRequestPackageInstalls()){waitingPermission=true;new AlertDialog.Builder(this).setTitle("Разрешение установки").setMessage("Разрешите установку обновлений lanNet из этого приложения в настройках Android.").setNegativeButton("Отмена",(d,w)->{waitingPermission=false;pendingVersion="";}).setPositiveButton("Настройки",(d,w)->{try{startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));}catch(Exception e){waitingPermission=false;}}).show();return;}Uri uri=Uri.parse("content://"+getPackageName()+".updates/update.apk");Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);try{startActivity(i);prefs.edit().putString("offered",pendingVersion).apply();pendingVersion="";waitingPermission=false;}catch(Exception e){Toast.makeText(this,"Не удалось открыть установщик",Toast.LENGTH_LONG).show();}}
+    private boolean waitingPermission=false; private void install(){if(!getPackageManager().canRequestPackageInstalls()){String version=pendingVersion;
+        pendingVersion="";
+        UpdateCard card=new UpdateCard("Разрешение установки","Разрешите lanNet устанавливать обновления в настройках Android. Затем вернитесь в приложение.");
+        card.action("Открыть настройки",true,()->{
+            try{
+                waitingPermission=true;
+                pendingVersion=version;
+                startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+getPackageName())));
+            }catch(Exception e){waitingPermission=false;pendingVersion="";updateError("Не удалось открыть настройки Android");}
+        });
+        card.action("Отмена",false,null);
+        card.show();
+        return;}Uri uri=Uri.parse("content://"+getPackageName()+".updates/update.apk");Intent i=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,"application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);try{startActivity(i);prefs.edit().putString("offered",pendingVersion).apply();pendingVersion="";waitingPermission=false;}catch(Exception e){pendingVersion="";updateError("Не удалось открыть установщик");}}
     private boolean isRelease(Uri uri){return "https".equals(uri.getScheme())&&"github.com".equals(uri.getHost())&&uri.getPort()==-1&&uri.getUserInfo()==null&&("/isamo09/tg-tunnel/releases".equals(uri.getPath())||(uri.getPath()!=null&&uri.getPath().startsWith("/isamo09/tg-tunnel/releases/")));}
     private void openExternal(Uri uri){if(!isRelease(uri))return;try{startActivity(new Intent(Intent.ACTION_VIEW,uri));}catch(ActivityNotFoundException e){Toast.makeText(this,"Браузер не найден",Toast.LENGTH_SHORT).show();}}
     @Override public void onStart(){super.onStart();visible=true;handler.post(tick);if(!modePrefs.contains("mode"))handler.post(()->chooseMode(true));if(!restoreChecked){restoreChecked=true;if(modePrefs.contains("mode")&&TunnelService.panelURL.isEmpty())new Thread(()->{if(Mobile.wantTelegram(profile())||Mobile.wantGeneral(profile())&&VpnService.prepare(this)==null)runOnUiThread(()->{if(!visible||isDestroyed()||!TunnelService.panelURL.isEmpty()||TunnelService.transition||TunnelService.stopping)return;try{startForegroundService(new Intent(this,TunnelService.class).setAction(TunnelService.RESTORE));}catch(Exception e){TunnelService.startupError=e.getMessage();}});},"restore-profile").start();}if(lastCheck==0)check(false);}
-    @Override public void onResume(){super.onResume();if(waitingPermission&&getPackageManager().canRequestPackageInstalls()){waitingPermission=false;install();}else if(!pendingVersion.isEmpty()&&!waitingPermission)install();}
+    @Override public void onResume(){super.onResume();if(waitingPermission){waitingPermission=false;if(getPackageManager().canRequestPackageInstalls())install();else pendingVersion="";}else if(!pendingVersion.isEmpty()&&!waitingPermission)install();}
     @Override public void onStop(){visible=false;handler.removeCallbacks(tick);super.onStop();}
-    @Override public void onDestroy(){web.removeJavascriptInterface("TGNative");web.destroy();super.onDestroy();}
+    @Override public void onDestroy(){hideProgress();web.removeJavascriptInterface("TGNative");web.destroy();super.onDestroy();}
 }

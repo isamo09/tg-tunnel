@@ -425,6 +425,9 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 				hello, _ := b.Peek(n + 5)
 				if hello[5] == 1 {
 					tech = p.routes.pick(host)
+					if retryEligible && singleClientHello(hello) {
+						tech = p.routes.concurrentChoice(host, tech)
+					}
 					probe.begin(host, tech)
 				} else {
 					tech = "direct"

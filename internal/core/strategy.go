@@ -25,7 +25,13 @@ type sample struct {
 	latency, rate      float64
 	last, retry        time.Time
 }
+type recoveryProbe struct {
+	until time.Time
+	recovered bool
+}
+
 type selector struct {
+	recovery map[route]*recoveryProbe
 	mu        sync.Mutex
 	samples   map[strategyKey]sample
 	preferred map[route]string
@@ -90,6 +96,44 @@ func (a *selector) eligible(r route,ordered []strategy,now time.Time) []strategy
  if !earliest.IsZero(){return []strategy{probe}}
  return ready
 }
+// When every strategy is cooling, only one client may test recovery.
+// Never share an authenticated stream or constrain healthy parallel sessions.
+func (a *selector) beginDial(r route, ordered []strategy, now time.Time) ([]strategy, *recoveryProbe) {
+	choices := a.eligible(r, ordered, now)
+	if len(choices) != 1 {
+		return choices, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r = routeScope(r)
+	if (a.mode != "" && a.mode != "auto") || !now.Before(a.samples[key(r, choices[0])].retry) {
+		return choices, nil
+	}
+	if old := a.recovery[r]; old != nil && (old.until.IsZero() || now.Before(old.until)) {
+		return nil, nil
+	}
+	if a.recovery == nil {
+		a.recovery = make(map[route]*recoveryProbe)
+	}
+	probe := &recoveryProbe{}
+	a.recovery[r] = probe
+	return choices, probe
+}
+
+func (a *selector) endDial(r route, probe *recoveryProbe) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r = routeScope(r)
+	if a.recovery[r] != probe {
+		return
+	}
+	if probe.recovered {
+		delete(a.recovery, r)
+	} else {
+		probe.until = time.Now().Add(2 * time.Second)
+	}
+}
+
 func (a *selector) sticky(r route, s strategy, now time.Time) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -170,6 +214,7 @@ func (a *selector) reset() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.samples = nil
+	a.recovery = nil
 	a.preferred = nil
 	a.last = ""
 	a.switches = 0
@@ -229,6 +274,16 @@ func (p *Proxy) strategies(r route) []strategy {
 			add("IP + TLS split", ip, "tcp", false, true)
 			out = append(out, strategy{name: domain + " / IP + TLS records", domain: domain, ip: ip, network: "tcp", recordSplit: true})
 		}
+	}
+	// Try the second official hostname before exhausting every TLS option
+	// on an unreachable media endpoint. Keep each hostname's own order.
+	if r.media && len(domains(r)) == 2 {
+		both := make([]strategy, 0, len(out))
+		half := len(out)/2
+		for i := 0; i < half; i++ {
+			both = append(both, out[i], out[i+half])
+		}
+		out = both
 	}
 	if p.tcpFallback.Load() {
 		ip := defaultIPs[r.dc]

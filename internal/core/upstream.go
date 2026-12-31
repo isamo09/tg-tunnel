@@ -38,7 +38,19 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 		path += "_test"
 	}
 	now:=time.Now()
- choices := p.selectRoute.eligible(r,p.selectRoute.ordered(r,p.strategies(r),now),now)
+	ordered := p.selectRoute.ordered(r, p.strategies(r), now)
+	choices, probe := p.selectRoute.beginDial(r, ordered, now)
+	if probe != nil {
+		defer p.selectRoute.endDial(r, probe)
+	}
+	if len(choices) == 0 && len(ordered) > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		case <-time.After(time.Second):
+			return nil, "", fmt.Errorf("DC%d: повторное подключение отложено после сбоя", r.dc)
+		}
+	}
 	type outcome struct {
 		w       wire
 		kind    string
@@ -112,6 +124,9 @@ func (p *Proxy) dial(ctx context.Context, r route) (wire, string, error) {
 			active--
 			if res.err == nil && res.w != nil {
 				cleanup(active)
+				if probe != nil {
+					probe.recovered = true
+				}
 				p.selectRoute.chosen(r, res.s)
 				return &trackedWire{wire: res.w, a: &p.selectRoute, r: r, s: res.s, since: res.started}, res.kind, nil
 			}
@@ -177,36 +192,15 @@ func dialWSStrategy(ctx context.Context, endpoint string, s strategy, roots *x50
 		return nil, e
 	}
 	c.SetReadLimit(maxPacket + 64)
-	// Some Telegram endpoints do not respond to control pings. Only enforce a
-	// read timeout once a pong has actually been observed.
-	w := &wsWire{c: c, done: make(chan struct{})}
-	c.SetPongHandler(func(string) error { w.pongSeen = true; return c.SetReadDeadline(time.Now().Add(150 * time.Second)) })
-	go w.keepalive()
-	return w, nil
+	// The first unsolicited WebSocket ping coincided with recurring 45s
+	// disconnects. Use netpath's TCP keepalive instead. Gorilla still
+	// answers peer pings while ReadMessage is running.
+	return &wsWire{c: c}, nil
 }
 
 type wsWire struct {
-	c        *websocket.Conn
-	done     chan struct{}
-	once     sync.Once
-	pongSeen bool
-}
-
-// Control frames can be written concurrently with the data writer in Gorilla.
-func (w *wsWire) keepalive() {
-	ticker := time.NewTicker(45 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-w.done:
-			return
-		case <-ticker.C:
-			if e := w.c.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)); e != nil {
-				w.close()
-				return
-			}
-		}
-	}
+	c    *websocket.Conn
+	once sync.Once
 }
 
 func (w *wsWire) send(b []byte) error {
@@ -221,15 +215,12 @@ func (w *wsWire) recv() ([]byte, error) {
 		}
 		return nil, e
 	}
-	if w.pongSeen {
-		_ = w.c.SetReadDeadline(time.Now().Add(150 * time.Second))
-	}
 	if t != websocket.BinaryMessage {
 		return nil, fmt.Errorf("unexpected WS type %d", t)
 	}
 	return b, nil
 }
-func (w *wsWire) close() { w.once.Do(func() { close(w.done); w.c.Close() }) }
+func (w *wsWire) close() { w.once.Do(func() { w.c.Close() }) }
 
 type tcpWire struct{ c net.Conn; recvBuf []byte }
 

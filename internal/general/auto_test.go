@@ -137,3 +137,26 @@ func TestFailedPairAdvancesUnconfirmedRoute(t *testing.T) {
  a.failedPair("example.org","split","records+split",now.Add(20*time.Second))
  if got:=a.pick("example.org");got!="split"{t.Fatal("confirmed route incorrectly abandoned",got)}
 }
+
+func TestConcurrentRequestsLearnAndPreserveBackoff(t *testing.T) {
+	var a autoRoutes
+	now := time.Now()
+	host := "video.example"
+	first := a.pick(host)
+	for i := 0; i < 2; i++ {
+		token := a.claimProbe(host, now)
+		if token == 0 { t.Fatal("probe denied") }
+		a.failedPair(host, first, nextTechnique(first), now)
+		a.finishProbe(host, token, true, now)
+		now = now.Add(3*time.Second)
+		first = a.pick(host)
+	}
+	if a.claimProbe(host, now) != 0 { t.Fatal("rotation erased backoff") }
+	other := a.concurrentChoice(host, first)
+	if other == first { t.Fatal("repeated failing technique") }
+	a.report(host, other, true, now)
+	a.report(host, first, true, now)
+	if a.pick(host) != other || a.concurrentChoice(host, other) != other {
+		t.Fatal("late response displaced confirmed winner")
+	}
+}

@@ -96,7 +96,7 @@ public final class TunnelService extends VpnService {
         String status=tgStatus+"  •  "+vpnStatus;
         String summary=busy?"Переключение…":!startupError.isEmpty()?"Ошибка · откройте приложение":tg||vpn?"Локальные службы работают":"Службы остановлены";
         if(!richNotification()){
-            return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet").setContentText(status)
+            return serviceNotification().setContentTitle("lanNet").setContentText(status)
                 .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
                 .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true)
                 .setOnlyAlertOnce(true).setShowWhen(false).build();
@@ -119,7 +119,7 @@ public final class TunnelService extends VpnService {
             expanded.setOnClickPendingIntent(R.id.notif_tg_action,command(tg?STOP_TG:START_TG,tg?2:3));
             expanded.setOnClickPendingIntent(R.id.notif_vpn_action,vpn?command(STOP_VPN,5):vpnStartIntent());
         }
-        return new Notification.Builder(this,CHANNEL).setContentTitle("lanNet")
+        return serviceNotification().setContentTitle("lanNet")
             .setContentText(status).setSubText(busy?"Переключение…":null)
             .setStyle(new Notification.DecoratedCustomViewStyle())
             .setDeleteIntent(PendingIntent.getBroadcast(this,21,new Intent(dismissed).setPackage(getPackageName()),PendingIntent.FLAG_IMMUTABLE))
@@ -127,6 +127,13 @@ public final class TunnelService extends VpnService {
             .setColor(vpn?purple:tg?green:muted).setShowWhen(false)
             .setCategory(Notification.CATEGORY_SERVICE).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setSmallIcon(R.drawable.ic_tunnel_notification).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).build();
+    }
+    private Notification.Builder serviceNotification(){
+        Notification.Builder builder=new Notification.Builder(this,CHANNEL);
+        if(Build.VERSION.SDK_INT>=31){
+            builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        return builder;
     }
     private Notification foregroundPanel(){
         Notification n=notification();
