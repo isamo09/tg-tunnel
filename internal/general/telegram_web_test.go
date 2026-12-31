@@ -52,5 +52,7 @@ func TestTelegramWebRejectsUntrustedTLS(t *testing.T) {
  dial:=func(ctx context.Context,network,address string)(net.Conn,error){
   return (&net.Dialer{}).DialContext(ctx,network,srv.Listener.Addr().String())
  }
- if verifyTelegramWeb(ctx,dial,"149.154.167.100:443"){t.Fatal("untrusted certificate accepted")}
+ var w telegramWeb
+ if w.verify(ctx,dial,"149.154.167.100:443"){t.Fatal("untrusted certificate accepted")}
+ if w.certErrors.Load()!=1||w.tcpErrors.Load()!=0 {t.Fatal(w.summary())}
 }

@@ -93,3 +93,24 @@ func TestTUNDNSNoCleartextFallback(t *testing.T){
  }
  if managedDNS("192.168.1.1:853")||managedDNS("8.8.8.8:853")||!managedDNS("8.8.8.8:53")||!managedDNS("1.1.1.1:53"){t.Fatal("unexpected DNS interception")}
 }
+
+func TestAlternateResolversAfterNetworkFailure(t *testing.T) {
+ for _,mode:=range []string{"different","duplicate","unavailable"} {
+  t.Run(mode,func(t *testing.T){
+   d:=mockDNS(t,func(i int,q []byte)[]byte{
+    if i==0&&mode=="unavailable"{return nil}
+    a:=testDNSAnswer(q)
+    if i==1&&mode!="duplicate" {a[len(a)-1]=8}
+    return a
+   })
+   ctx,cancel:=context.WithTimeout(context.Background(),3*time.Second)
+   defer cancel()
+   ips,e:=d.alternatives(ctx,"ip4","unit-test.lannet.invalid")
+   if e!=nil{t.Fatal(e)}
+   found:=map[string]bool{}
+   for _,ip:=range ips{found[ip.String()]=true}
+   if len(ips)!=len(found)||found["192.0.2.7"]!=(mode!="unavailable")||found["192.0.2.8"]!=(mode!="duplicate"){t.Fatal(ips)}
+   if d.comparisons.Load()!=1||d.fallbacks.Load()==0{t.Fatal(d.summary())}
+  })
+ }
+}

@@ -3,6 +3,10 @@ package general
 import (
  "context"
  "crypto/tls"
+ "crypto/x509"
+ "errors"
+ "fmt"
+ "sync/atomic"
  "net"
  "net/netip"
  "sync"
@@ -12,6 +16,7 @@ import (
 // A t.me link is HTTPS. It cannot be forwarded as a Telegram DC stream.
 // Share only the verified endpoint, never a socket or application data.
 type telegramWeb struct {
+ tcpErrors,tlsErrors,certErrors,noTargets,verified atomic.Int64
  mu sync.Mutex
  pending chan struct{}
  origin, target string
@@ -46,14 +51,31 @@ func telegramWebCandidates(ctx context.Context, lookup webLookup, origin netip.A
  return result
 }
 
-func verifyTelegramWeb(ctx context.Context,dial dialFunc,target string) bool {
+func (w *telegramWeb) summary() string {
+ return fmt.Sprintf("t.me (резерв): нет кандидатов %d, ошибки TCP %d, TLS %d, сертификата %d, проверено успешно %d",
+ w.noTargets.Load(),w.tcpErrors.Load(),w.tlsErrors.Load(),w.certErrors.Load(),w.verified.Load())
+}
+
+func (w *telegramWeb) verify(ctx context.Context,dial dialFunc,target string) bool {
  c,e:=dial(ctx,"tcp",target)
- if e!=nil || c==nil {return false}
+ if e!=nil || c==nil {
+  if c!=nil {c.Close()}
+  if !errors.Is(ctx.Err(),context.Canceled){w.tcpErrors.Add(1)}
+  return false
+ }
  defer c.Close()
  // Independent TLS probe, no HTTP request or client payload. The browser
  // establishes and authenticates its own TLS session on a fresh socket.
  probe:=tls.Client(c,&tls.Config{ServerName:"t.me",MinVersion:tls.VersionTLS12})
- return probe.HandshakeContext(ctx)==nil
+ if e=probe.HandshakeContext(ctx);e!=nil {
+  if errors.Is(ctx.Err(),context.Canceled){return false}
+  var cert *tls.CertificateVerificationError
+  var hostname x509.HostnameError
+  if errors.As(e,&cert)||errors.As(e,&hostname){w.certErrors.Add(1)}else{w.tlsErrors.Add(1)}
+  return false
+ }
+ w.verified.Add(1)
+ return true
 }
 
 func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLookup,verify func(context.Context,string)bool) string {
@@ -75,6 +97,7 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
  probe,cancel:=context.WithTimeout(ctx,5*time.Second)
  defer cancel()
  candidates:=telegramWebCandidates(probe,lookup,ip)
+ if len(candidates)==0 && ctx.Err()==nil {w.noTargets.Add(1)}
  results:=make(chan string,len(candidates))
  for _,candidate:=range candidates {
   go func(target string){
@@ -99,7 +122,7 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
 }
 
 func (w *telegramWeb) connect(ctx context.Context,dial dialFunc,address string,lookup webLookup)(net.Conn,string){
- target:=w.resolve(ctx,address,lookup,func(c context.Context,t string)bool{return verifyTelegramWeb(c,dial,t)})
+ target:=w.resolve(ctx,address,lookup,func(c context.Context,t string)bool{return w.verify(c,dial,t)})
  if target=="" {return nil,""}
  attempt,cancel:=context.WithTimeout(ctx,2*time.Second)
  defer cancel()

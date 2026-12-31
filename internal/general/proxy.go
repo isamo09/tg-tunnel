@@ -330,7 +330,12 @@ func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
 func (p *Proxy) RecordTCPFallback() { p.tcpFallbackPackets.Add(1) }
 func (p *Proxy) ErrorJournal() string {
  // Keep the VPN part first, even when the embedded MTProto relay is noisy.
- return recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)
+ p.mu.Lock()
+ r:=p.run
+ p.mu.Unlock()
+ summary:=""
+ if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"}
+ return summary+recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)
 }
 func recentLog(s string,limit int)string{
  if len(s)<=limit{return s}
@@ -397,7 +402,7 @@ func (p *Proxy) Start() error {
   if !active{return nil,context.Canceled}
   return dial(ctx,network,address)
  })
- r.httpsAlternative.lookup=r.dns.lookup
+ r.httpsAlternative.lookup=r.dns.alternatives
 	for i, ln := range []net.Listener{l, a} {
 		force := i == 1
 		s := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { p.serve(r, w, q, force) }), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768, BaseContext: func(net.Listener) context.Context { return ctx }}

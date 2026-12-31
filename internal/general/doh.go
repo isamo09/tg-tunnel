@@ -38,6 +38,9 @@ type secureDNS struct {
  retryGoogle atomic.Int64
  last atomic.Pointer[string]
  fallbacks atomic.Int64
+ google atomic.Int64
+ failures [2]atomic.Int64
+ comparisons atomic.Int64
 }
 
 func newSecureDNS(dial dialFunc) *secureDNS {
@@ -99,6 +102,22 @@ func (d *secureDNS) exchange(ctx context.Context,i int,q []byte)([]byte,error){
  return reply,nil
 }
 
+func (d *secureDNS) ask(ctx context.Context,i int,q []byte)([]byte,error){
+ reply,err:=d.exchange(ctx,i,q)
+ if err!=nil{
+  if ctx.Err()==nil {d.failures[i].Add(1)}
+  return nil,err
+ }
+ if i==0 {d.google.Add(1)} else {d.fallbacks.Add(1)}
+ d.last.Store(&dohServers[i].name)
+ return reply,nil
+}
+
+func (d *secureDNS) summary() string {
+ return fmt.Sprintf("DoH (ответы / ошибки): Google %d / %d, Cloudflare %d / %d, сравнений после сбоя: %d",
+  d.google.Load(),d.failures[0].Load(),d.fallbacks.Load(),d.failures[1].Load(),d.comparisons.Load())
+}
+
 func (d *secureDNS) query(ctx context.Context,q []byte)([]byte,error){
  if dnsQuestionEnd(q)==0||len(q)>65535{return nil,errors.New("invalid DNS question")}
  order:=[2]int{0,1}
@@ -106,10 +125,9 @@ func (d *secureDNS) query(ctx context.Context,q []byte)([]byte,error){
  var failures []error
  for _,i:=range order {
   if ctx.Err()!=nil{return nil,ctx.Err()}
-  reply,err:=d.exchange(ctx,i,q)
+  reply,err:=d.ask(ctx,i,q)
   if err==nil{
-   if i==0 {d.retryGoogle.Store(0)} else {d.fallbacks.Add(1)}
-   d.last.Store(&dohServers[i].name)
+   if i==0 {d.retryGoogle.Store(0)}
    return reply,nil
   }
   if ctx.Err()!=nil{return nil,ctx.Err()}
@@ -130,6 +148,9 @@ func dnsUDPLimit(q []byte) int {
 }
 
 func (d *secureDNS) relay(ctx context.Context,c net.Conn,tcp bool,p *Proxy){
+ d.serve(ctx,c,tcp,p,-1)
+}
+func (d *secureDNS) serve(ctx context.Context,c net.Conn,tcp bool,p *Proxy,provider int){
  var size [2]byte
  buf:=make([]byte,65535)
  for ctx.Err()==nil {
@@ -146,7 +167,8 @@ func (d *secureDNS) relay(ctx context.Context,c net.Conn,tcp bool,p *Proxy){
   end:=dnsQuestionEnd(q)
   if end==0{return}
   if p!=nil {p.up.Add(int64(n))}
-  reply,err:=d.query(ctx,q)
+  var reply []byte
+  if provider<0 {reply,err=d.query(ctx,q)} else {reply,err=d.ask(ctx,provider,q)}
   if ctx.Err()!=nil{return}
   if err!=nil {
    if p!=nil {p.recordDNSError(fmt.Errorf("DNS-over-HTTPS: %w",err))}
@@ -177,10 +199,53 @@ func (d *secureDNS) relay(ctx context.Context,c net.Conn,tcp bool,p *Proxy){
 // Reuse Go's DNS parser, CNAME handling and dual-stack selection without
 // a second lookup via the system router. net.Pipe uses TCP DNS framing.
 func (d *secureDNS) lookup(ctx context.Context,family,host string)([]netip.Addr,error){
+ return d.lookupVia(ctx,family,host,-1)
+}
+func (d *secureDNS) lookupVia(ctx context.Context,family,host string,provider int)([]netip.Addr,error){
  resolver:=net.Resolver{PreferGo:true,Dial:func(_ context.Context,_,_ string)(net.Conn,error){
   local,peer:=net.Pipe()
-  go func(){defer peer.Close();d.relay(ctx,peer,true,nil)}()
+  go func(){defer peer.Close();d.serve(ctx,peer,true,nil,provider)}()
   return local,nil
  }}
  return resolver.LookupNetIP(ctx,family,strings.TrimSuffix(host,".")+".")
+}
+
+// A valid answer can point to an unreachable CDN. Only after a connection
+// failure, compare both providers for this exact name. Include each provider
+// early in the result because the dialer considers at most two alternatives.
+func (d *secureDNS) alternatives(ctx context.Context,family,host string)([]netip.Addr,error){
+ d.comparisons.Add(1)
+ ctx,cancel:=context.WithTimeout(ctx,2100*time.Millisecond)
+ defer cancel()
+ type result struct {ips []netip.Addr;err error}
+ replies:=make(chan result,2)
+ for i:=range dohServers {
+  go func(){
+   ips,e:=d.lookupVia(ctx,family,host,i)
+   replies<-result{ips,e}
+  }()
+ }
+ var first,second result
+ select{case first=<-replies:case <-ctx.Done():return nil,ctx.Err()}
+ // A stalled second resolver must not delay a usable answer for seconds.
+ var grace <-chan time.Time
+ if len(first.ips)>0 {grace=time.After(350*time.Millisecond)}
+ select{
+ case second=<-replies:
+ case <-grace:return first.ips,nil
+ case <-ctx.Done():
+  if len(first.ips)>0{return first.ips,nil}
+  return nil,ctx.Err()
+ }
+ if len(first.ips)==0 && len(second.ips)==0{return nil,errors.Join(first.err,second.err)}
+ seen:=make(map[netip.Addr]bool)
+ var out []netip.Addr
+ for j:=0;j<max(len(first.ips),len(second.ips));j++ {
+  for _,answers:=range [][]netip.Addr{first.ips,second.ips}{
+   if j>=len(answers){continue}
+   ip:=answers[j].Unmap()
+   if !seen[ip]{seen[ip]=true;out=append(out,ip)}
+  }
+ }
+ return out,nil
 }
