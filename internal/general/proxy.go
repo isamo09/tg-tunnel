@@ -196,6 +196,8 @@ func (r Rules) Matches(host string) bool {
 }
 
 type Stats struct {
+ DNSProvider string `json:"dnsProvider,omitempty"`
+ DNSFallbacks int64 `json:"dnsFallbacks"`
 	TelegramWSS int64 `json:"telegramWSS"`
 	TelegramFailed int64 `json:"telegramFailed"`
 	HTTPSRecovered int64 `json:"httpsRecovered"`
@@ -252,6 +254,7 @@ type Proxy struct {
 	tunTCP, tunUDP                                              chan struct{}
 }
 type running struct {
+ dns *secureDNS
 	httpsAlternative httpsAlternatives
 	dialBackoff endpointBackoff
 	servers []*http.Server
@@ -314,7 +317,13 @@ func (p *Proxy) Status() Stats {
 	if v:=p.lastTCPTimeout.Load();v!=nil{lastTCP=*v}
 	if v:=p.lastTLSFailure.Load();v!=nil{lastTLS=*v}
 	tg:=p.telegram.Status()
-	return Stats{TelegramWSS:tg.WSS, TelegramFailed:p.telegramFailed.Load(),HTTPSRecovered:p.httpsRecovered.Load(),LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load()+tg.Up, Down: p.down.Load()+tg.Down, Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+	provider:=""
+ var fallbacks int64
+ if p.run!=nil && p.run.dns!=nil {
+  if last:=p.run.dns.last.Load();last!=nil {provider=*last}
+  fallbacks=p.run.dns.fallbacks.Load()
+ }
+ return Stats{DNSProvider:provider,DNSFallbacks:fallbacks,TelegramWSS:tg.WSS, TelegramFailed:p.telegramFailed.Load(),HTTPSRecovered:p.httpsRecovered.Load(),LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load()+tg.Up, Down: p.down.Load()+tg.Down, Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
@@ -379,6 +388,16 @@ func (p *Proxy) Start() error {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &running{ctx: ctx, cancel: cancel, conns: map[net.Conn]struct{}{}}
+ // The desktop installs its interface binding after Start.
+ r.dns=newSecureDNS(func(ctx context.Context,network,address string)(net.Conn,error){
+  p.mu.Lock()
+  dial:=p.tunDial
+  active:=p.run==r
+  p.mu.Unlock()
+  if !active{return nil,context.Canceled}
+  return dial(ctx,network,address)
+ })
+ r.httpsAlternative.lookup=r.dns.lookup
 	for i, ln := range []net.Listener{l, a} {
 		force := i == 1
 		s := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { p.serve(r, w, q, force) }), ReadHeaderTimeout: 8 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768, BaseContext: func(net.Listener) context.Context { return ctx }}
@@ -400,6 +419,7 @@ func (p *Proxy) Stop() {
 	}
 	p.run = nil
 	r.cancel()
+ r.dns.close()
 	r.mu.Lock()
 	r.stopped = true
 	conns := make([]net.Conn,0,len(r.conns))

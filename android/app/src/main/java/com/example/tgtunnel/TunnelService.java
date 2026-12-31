@@ -253,9 +253,10 @@ public final class TunnelService extends VpnService {
             builder.addRoute(part[0],Integer.parseInt(part[1]));
         }
         stage="настройка DNS";
-        boolean dns=false;
-        if(properties!=null)for(InetAddress ip:properties.getDnsServers()){if((!ipv6&&ip instanceof Inet6Address)||ip.isLoopbackAddress()||ip.isAnyLocalAddress()||ip.isLinkLocalAddress())continue;try{builder.addDnsServer(ip);dns=true;}catch(IllegalArgumentException ignored){}}
-        if(!dns){builder.addDnsServer("1.1.1.1");builder.addDnsServer("9.9.9.9");}
+        // Standard TCP/UDP DNS to these endpoints is carried over HTTPS
+        // by the TUN. Android may also negotiate Private DNS independently.
+        builder.addDnsServer("8.8.8.8");
+        builder.addDnsServer("1.1.1.1");
         stage="создание интерфейса TUN";
         tun=builder.establish();
         if(tun==null)throw new IllegalStateException("Android не создал VPN");

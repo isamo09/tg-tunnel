@@ -10,10 +10,11 @@ import (
 	"time"
 )
 
-// Only use another public IP returned by the existing system resolver for the
-// exact selected TLS SNI. No external DNS service, hostname change, TLS
+// Use the VPN encrypted resolver for the selected TLS SNI. The Telegram
+// web fallback also verifies its own candidates. No hostname change, TLS
 // termination or payload replay. Rate limit DNS/dials per failed endpoint.
 type httpsAlternatives struct {
+ lookup webLookup
  web telegramWeb
 	mu sync.Mutex
 	next map[string]time.Time
@@ -96,7 +97,8 @@ func (a *httpsAlternatives) takeSpare(host,original,failed string,now time.Time)
 }
 
 func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,address string) (net.Conn,string) {
-	if host=="t.me" {return a.web.connect(ctx,dial,address)}
+	if a.lookup==nil{return nil,""}
+ if host=="t.me" {return a.web.connect(ctx,dial,address,a.lookup)}
  dest,port,e:=net.SplitHostPort(address)
 	if e!=nil{return nil,""}
 	original,e:=netip.ParseAddr(dest)
@@ -127,10 +129,10 @@ func (a *httpsAlternatives) connect(ctx context.Context,dial dialFunc,host,addre
  if boundServiceName(host) {cooldown=3*time.Second}
  a.next[key]=now.Add(cooldown)
  a.mu.Unlock()
- query,cancel:=context.WithTimeout(ctx,2*time.Second)
+ query,cancel:=context.WithTimeout(ctx,4*time.Second)
 	family:="ip6"
 	if original.Unmap().Is4(){family="ip4"}
-	ips,e:=net.DefaultResolver.LookupNetIP(query,family,host)
+	ips,e:=a.lookup(query,family,host)
 	cancel()
 	if e!=nil{return nil,""}
  if boundServiceName(host) && !dnsContainsOrigin(original,ips) {return nil,""}

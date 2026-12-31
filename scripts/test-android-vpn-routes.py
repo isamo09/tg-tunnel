@@ -18,7 +18,8 @@ assert "builder.excludeRoute(" not in src, "Android rejects explicit loopback ex
 assert "for(String block:VPN_ROUTES)" in src and "builder.addRoute(part[0],Integer.parseInt(part[1]))" in src
 assert 'if(ipv6)builder.addAddress("fd82:7467:7475::2",64)' in src
 assert "if(!ipv6&&block.indexOf(':')>=0)continue" in src
-assert "(!ipv6&&ip instanceof Inet6Address)" in src
+assert re.findall(r'builder.addDnsServer\("([^"]+)"\)', src) == ["8.8.8.8", "1.1.1.1"]
+assert "properties.getDnsServers()" not in src
 assert "builder.allowFamily(" not in src
 assert "return address&&route" in src
-print("VPN routes: complete non-loopback IPv4 coverage, conditional IPv6 address/route/DNS, no forbidden destinations")
+print("VPN routes: complete non-loopback IPv4 coverage, conditional IPv6 address/route, managed DNS, no forbidden destinations")

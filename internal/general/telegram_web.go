@@ -72,7 +72,7 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
  if w.origin==address&&time.Now().Before(w.until){target:=w.target;w.mu.Unlock();return target}
  w.pending=make(chan struct{})
  w.mu.Unlock()
- probe,cancel:=context.WithTimeout(ctx,3500*time.Millisecond)
+ probe,cancel:=context.WithTimeout(ctx,5*time.Second)
  defer cancel()
  candidates:=telegramWebCandidates(probe,lookup,ip)
  results:=make(chan string,len(candidates))
@@ -98,8 +98,8 @@ func (w *telegramWeb) resolve(ctx context.Context,address string,lookup webLooku
  return target
 }
 
-func (w *telegramWeb) connect(ctx context.Context,dial dialFunc,address string)(net.Conn,string){
- target:=w.resolve(ctx,address,net.DefaultResolver.LookupNetIP,func(c context.Context,t string)bool{return verifyTelegramWeb(c,dial,t)})
+func (w *telegramWeb) connect(ctx context.Context,dial dialFunc,address string,lookup webLookup)(net.Conn,string){
+ target:=w.resolve(ctx,address,lookup,func(c context.Context,t string)bool{return verifyTelegramWeb(c,dial,t)})
  if target=="" {return nil,""}
  attempt,cancel:=context.WithTimeout(ctx,2*time.Second)
  defer cancel()

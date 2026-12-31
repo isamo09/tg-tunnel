@@ -152,6 +152,11 @@ func (p *Proxy) tunnelSession(c net.Conn, address, network string, force bool) {
 	p.active.Add(1)
 	p.total.Add(1)
 	defer p.active.Add(-1)
+	if managedDNS(address) {
+  p.selected.Add(1)
+  r.dns.relay(r.ctx,c,network=="tcp",p)
+  return
+ }
 	_, port, _ := net.SplitHostPort(address)
 	var b *bufio.Reader
 	if network=="tcp" {
