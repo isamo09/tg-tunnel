@@ -83,3 +83,11 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 #xr-modal .update-actions{flex-wrap:wrap}
 #xr-apply{position:static}
 #xr-value{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}#xr-pending button{margin:0 6px 8px 0}
+
+#xray-live{display:flex;width:100%;margin:0 0 12px;padding:12px 14px;align-items:center;text-align:left;gap:12px;background:#202735;border:1px solid var(--line);border-radius:16px;color:inherit}
+#xray-live .xr-lines{display:grid;flex:1;gap:3px;min-width:0;font-size:14px}
+#xray-live small{font-size:13px;font-weight:400;color:var(--muted);font-variant-numeric:tabular-nums}
+.xr-light{width:9px;height:9px;border-radius:50%;background:var(--muted)}
+#xray-live[data-state="connected"] .xr-light{background:#9be3cc;box-shadow:0 0 0 4px #9be3cc15}
+#xray-live[data-state="waiting"] .xr-light{background:#d4b8ff}
+#xray-live[data-state="failed"] .xr-light{background:#ffb4a2}

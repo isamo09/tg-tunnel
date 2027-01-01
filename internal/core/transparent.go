@@ -83,3 +83,15 @@ func UnknownTelegramDC(address string) bool {
  ip,e:=netip.ParseAddr(host);if e!=nil{return false}
  return netip.MustParsePrefix("149.154.160.0/20").Contains(ip.Unmap())
 }
+
+// TelegramEndpoint identifies TCP destinations for an explicitly selected
+// Telegram proxy rule. It never infers a DC or changes the destination.
+func TelegramEndpoint(address string) bool {
+ if _,ok:=directRoute(address);ok{return true}
+ host,port,e:=net.SplitHostPort(address)
+ if e!=nil || (port!="80" && port!="443" && port!="5222"){return false}
+ ip,e:=netip.ParseAddr(host)
+ if e!=nil{return false}
+ ip=ip.Unmap()
+ return netip.MustParsePrefix("149.154.160.0/20").Contains(ip) || netip.MustParsePrefix("91.108.56.0/22").Contains(ip)
+}

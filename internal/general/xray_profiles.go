@@ -69,7 +69,7 @@ func(x *xRouter)failover(gen uint64,now time.Time)bool{
  }
  cfg.Index=(cfg.Index+1)%len(cfg.Keys)
  old:=x.engine
- x.engine=nil;x.generation++;x.lastSwitch=now;x.cfg=cfg
+ x.engine=nil;x.generation++;x.traffic=nil;x.lastSwitch=now;x.cfg=cfg
  x.mu.Unlock()
  if old!=nil{old.Close()}
  _=x.save(cfg)
@@ -111,11 +111,30 @@ func(w *watchedXray)Close()error{w.finish(false);return w.Conn.Close()}
 func(x *xRouter)dial(ctx context.Context,network,addr string)(net.Conn,error){
  x.mu.Lock()
  gen:=x.generation
+ if x.traffic==nil{x.traffic=&xTraffic{}}
+ traffic:=x.traffic
  watch:=network=="tcp"&&len(x.cfg.Keys)>1&&!x.cfg.Manual
  c,e:=x.dialLocked(ctx,network,addr)
  x.mu.Unlock()
- if !watch{return c,e}
- failed:=func(){if ctx.Err()==nil{x.failover(gen,time.Now())}}
- if e!=nil{failed();return nil,e}
- return &watchedXray{Conn:c,failed:failed},nil
+ failed:=func(){
+  // A single destination can fail while another stream is playing.
+  // Never tear down a recently responding profile for that failure.
+  if ctx.Err()==nil && time.Since(time.Unix(0,traffic.lastReply.Load()))>10*time.Second {
+   x.failover(gen,time.Now())
+  }
+ }
+ if e!=nil{
+  if ctx.Err()==nil {traffic.failure();if watch{failed()}}
+  return nil,e
+ }
+ tracked:=traffic.track(ctx,c)
+ // Bound only HTTPS waiting for a first response. Other ports may be
+ // server-first or legitimately silent for longer.
+ _,port,_:=net.SplitHostPort(addr)
+ https:=network=="tcp" && port=="443"
+ if !watch && !https{return tracked,nil}
+ return &watchedXray{Conn:tracked,failed:func(){
+  if https{tracked.noReply();tracked.Close()}
+  if watch{failed()}
+ }},nil
 }

@@ -62,6 +62,14 @@ try{
  await evalJS("document.getElementById('modal-close').click();document.getElementById('mode-button').click();document.querySelector('#mode-list [data-proxy-mode=general]').click()");
  let generalReady=false;for(let i=0;i<60&&!generalReady;i++){generalReady=await evalJS("document.body.classList.contains('general-mode') && !!document.querySelector('[data-group]')");if(!generalReady)await sleep(100)}
  assert.ok(generalReady,'general mode failed');
+ assert.deepEqual(await evalJS(`(()=>{
+  const states=['idle','waiting','connected','failed','off'];
+  return states.map(state=>{
+   renderXray({running:true,xray:{state,server:2,down:2048,up:256,answered:1}});
+   const card=document.getElementById('xray-live');
+   return card.hidden?'off':card.dataset.state+':'+document.getElementById('xr-state').textContent;
+  });
+ })()`),['idle:Xray · Ожидание трафика','waiting:Xray · Ждём ответ','connected:Xray · Подключён','failed:Xray · Нет ответа','off']);
  assert.equal(await evalJS(`(()=>{const b=document.querySelector('[data-group="ChatGPT"]');let seq=b.dataset.route;for(let i=0;i<3;i++){b.click();seq+=b.dataset.route}return seq})()`),'2012');
  assert.equal(await evalJS("!!document.getElementById('xr-groups')"),false);
  assert.equal(await evalJS("document.getElementById('vpn-help-text').hidden"),true);

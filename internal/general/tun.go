@@ -192,6 +192,11 @@ func (p *Proxy) tunnelApp(c net.Conn, address, network string, force bool,route 
   return
  }
  if route==0 && p.xray.enabled(){
+  if network=="tcp" && contains(rules.XrayGroups,"Telegram") && core.TelegramEndpoint(address){
+   p.selected.Add(1)
+   p.relayXray(r,c,b,network,address)
+   return
+  }
   name:=r.dns.xcache.lookup(ip)
   if b!=nil && (port=="443"||port=="8443"||name!=""){
    if sni:=failedDialNameBuffered(c,b);sni!=""{
@@ -319,6 +324,12 @@ func (p *Proxy) tunnelApp(c net.Conn, address, network string, force bool,route 
 			if network=="tcp" && errors.Is(e,syscall.ECONNREFUSED) {
      r.dialBackoff.refused(address,time.Now())
      if port=="853" {err=fmt.Errorf("%w; сервер отклонил DNS-over-TLS. Проверьте настройки частного DNS. Переход на открытый DNS отключён",err)}
+    }
+    if network=="tcp" && (errors.Is(e,syscall.EHOSTUNREACH)||errors.Is(e,syscall.ENETUNREACH)){
+     r.dialBackoff.refused(address,time.Now())
+    }
+    if dst:=net.ParseIP(ip);dst!=nil && dst.IsPrivate() && port!="53" && port!="853"{
+     err=fmt.Errorf("%w (частная сеть, проверьте доступность хоста и маршрут локальной сети)",err)
     }
     if network=="tcp" {checkFailure(c,"TCP",err)}
     if port == "53" || port == "853" {
@@ -553,7 +564,7 @@ func(p *Proxy) relayXray(r *running,c net.Conn,b *bufio.Reader,network,address s
  go func(){
   defer close(done)
   n,_:=copyStream(c,remote);p.down.Add(n)
-  if n==0&&ctx.Err()==nil{p.recordError(fmt.Errorf("Xray: нет ответа от %s",address))}
+  if n==0&&ctx.Err()==nil && xrayUnanswered(remote){p.recordError(fmt.Errorf("Xray: нет ответа от %s",address))}
   c.Close()
  }()
  n,_:=copyStream(remote,b);p.up.Add(n)

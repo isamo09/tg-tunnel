@@ -54,6 +54,7 @@ type XView struct {
 	Feeds                        []bool
 }
 type xRouter struct {
+	traffic    *xTraffic
 	update, mu sync.Mutex
 	cfg        xSettings
 	file       string
@@ -101,6 +102,7 @@ func (x *xRouter) close() {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	x.generation++
+	x.traffic = nil
 	if x.engine != nil {
 		x.engine.Close()
 		x.engine = nil
@@ -271,6 +273,7 @@ func (p *Proxy) ConfigureXray(ctx context.Context, r XRequest) (XView, error) {
 			old = x.engine
 			x.engine = nil
 			x.generation++
+			x.traffic = nil
 			x.lastSwitch = time.Time{}
 		}
 		x.cfg = cfg

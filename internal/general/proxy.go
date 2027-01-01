@@ -216,6 +216,7 @@ func (r Rules) Matches(host string) bool {
 }
 
 type Stats struct {
+ Xray XrayStatus `json:"xray"`
  DNSProvider string `json:"dnsProvider,omitempty"`
  DNSFallbacks int64 `json:"dnsFallbacks"`
 	TelegramWSS int64 `json:"telegramWSS"`
@@ -353,7 +354,7 @@ func (p *Proxy) Status() Stats {
   if last:=p.run.dns.last.Load();last!=nil {provider=*last}
   fallbacks=p.run.dns.fallbacks.Load()
  }
- return Stats{DNSProvider:provider,DNSFallbacks:fallbacks,TelegramWSS:tg.WSS, TelegramFailed:p.telegramFailed.Load(),HTTPSRecovered:p.httpsRecovered.Load(),LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load()+tg.Up, Down: p.down.Load()+tg.Down, Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
+ return Stats{Xray:p.xray.status(),DNSProvider:provider,DNSFallbacks:fallbacks,TelegramWSS:tg.WSS, TelegramFailed:p.telegramFailed.Load(),HTTPSRecovered:p.httpsRecovered.Load(),LastError: last, LastTCPTimeout:lastTCP, LastTLSFailure:lastTLS, TLSRetrySuppressed:p.tlsRetrySuppressed.Load(), TLSFirstFailures:p.tlsFirstFailures.Load(), TCPDialTimeouts: p.tcpDialTimeouts.Load(), TCPDialDeferred:p.tcpDialDeferred.Load(), TLSRetries:p.tlsRetries.Load(), TLSRecovered:p.tlsRecovered.Load(), Running: p.run != nil, Port: p.port, AppPort: p.appPort, Active: p.active.Load(), Total: p.total.Load(), Direct: p.direct.Load(), Selected: p.selected.Load(), Modified: p.modified.Load(), UDP443: p.udp443.Load(), UDP443Replies: p.udp443Replies.Load(), TCPFallbackPackets: p.tcpFallbackPackets.Load(), DNSErrors: p.dnsErrors.Load(), LastDNSError: lastDNS, TLSNames: p.tlsNames.Load(), SelectedNoTLS: p.selectedNoTLS.Load(), Up: p.up.Load()+tg.Up, Down: p.down.Load()+tg.Down, Errors: p.errors.Load(), Rules: p.rules, Route: p.routes.snapshot()}
 }
 // PreferTCP is an explicit opt-in for public UDP/443 in the packet TUN.
 func (p *Proxy) PreferTCP() bool { return p.preferTCP.Load() }
@@ -367,6 +368,8 @@ func (p *Proxy) ErrorJournal() string {
  summary:=""
  if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"+r.httpsAlternative.org.summary()+"\n"+r.httpsAlternative.summary()+"\n"}
  if r!=nil {
+  xs:=p.xray.status()
+  if xs.State!="off"{summary+=fmt.Sprintf("Xray · сервер №%d · потоков с ответом / открыто %d / %d · отправлено / получено %d / %d Б · ошибок %d\n",xs.Server,xs.Answered,xs.Active,xs.Up,xs.Down,xs.Failures)}
   route:="напрямую"
   if rules.Matches("www.youtube.com"){route="локально ("+rules.Technique+")"}
   if contains(rules.XrayGroups,"YouTube"){route="Xray"}
