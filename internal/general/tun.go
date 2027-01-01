@@ -120,6 +120,21 @@ func failedDialNameBuffered(c net.Conn,b *bufio.Reader) string {
 	if err!=nil {return ""}
 	return routingName(hello)
 }
+// App routing already selected Xray. Let its outbound resolve the video CDN
+// rather than pinning a local edge. Keep opaque and unrelated traffic intact.
+func videoTarget(c net.Conn, b *bufio.Reader, address string) string {
+ ip,port,err:=net.SplitHostPort(address)
+ if err!=nil || b==nil || port!="443" {return address}
+ dst:=net.ParseIP(ip)
+ if dst==nil || !dst.IsGlobalUnicast() || dst.IsPrivate(){return address}
+ name:=failedDialNameBuffered(c,b)
+ if !youtubeEndpoint(name){return address}
+ header,_:=b.Peek(5)
+ hello,_:=b.Peek(5+int(binary.BigEndian.Uint16(header[3:5])))
+ if _,_,ech:=clientHelloInfo(hello);ech{return address}
+ return net.JoinHostPort(name,port)
+}
+
 // App routes override domain rules. 0 inherits, -1 is explicitly direct.
 func (p *Proxy) ForwardApp(c net.Conn,address,network string,route int){
  p.tunnelApp(c,address,network,route==1,route)
@@ -171,6 +186,7 @@ func (p *Proxy) tunnelApp(c net.Conn, address, network string, force bool,route 
 		}
  if route==-1{rules=Rules{Technique:"direct"}}
  if route==2 && p.xray.configured(){
+  address=videoTarget(c,b,address)
   p.selected.Add(1)
   p.relayXray(r,c,b,network,address)
   return
@@ -396,6 +412,7 @@ func (p *Proxy) tunnelApp(c net.Conn, address, network string, force bool,route 
 			if hello, e := b.Peek(n + 5); e == nil {
 				completeHello = hello[5] == 1
 				name := routingName(hello)
+                if youtubeEndpoint(name){r.youtubeLocal.Add(1)}
     allowAlternate = name != ""
     if allowAlternate {
 					p.tlsNames.Add(1)
@@ -518,12 +535,18 @@ func (p *Proxy) ForwardUDP(c net.Conn, address string) { p.tunnelSession(c, addr
 // Xray owns the transport. Never retry a selected connection on the local path.
 func(p *Proxy) relayXray(r *running,c net.Conn,b *bufio.Reader,network,address string){
  ctx,cancel:=context.WithCancel(r.ctx);defer cancel()
+ host,_,_:=net.SplitHostPort(address)
+ video:=youtubeEndpoint(host)
+ if !video && network=="udp" && r.dns!=nil {video=youtubeEndpoint(r.dns.xcache.lookup(host))}
+ if video {
+  if network=="udp"{r.youtubeUDP.Add(1)}else{r.youtubeTCP.Add(1)}
+ }
  remote,e:=p.xray.dial(ctx,network,address)
  if e!=nil{if ctx.Err()==nil{p.recordError(errors.New("Xray: ошибка запуска исходящего соединения"))};return}
  defer remote.Close()
  if !r.add(remote){return};defer r.remove(remote)
  if network=="udp"{
-  relayDatagrams(ctx,c,remote,time.Minute,func(n int64){p.up.Add(n)},func(n int64){p.down.Add(n)},nil)
+  relayDatagrams(ctx,c,remote,time.Minute,func(n int64){p.up.Add(n)},func(n int64){p.down.Add(n)},func(){if video{r.youtubeUDPReply.Add(1)}})
   return
  }
  done:=make(chan struct{})

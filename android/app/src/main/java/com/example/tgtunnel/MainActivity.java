@@ -178,7 +178,7 @@ public final class MainActivity extends Activity {
             if(vpnRules!=null)for(int i=0;i<vpnRules.length();i++)vpnGroups.add(vpnRules.getString(i));
             targetSelection.addView(text("Нажмите на строку для смены маршрута. ☐ Напрямую → ☑ Обфускация → ◆ VPN. Без профиля Xray действуют локальные правила.",14,MUTED,false));
             LinearLayout serviceList=new LinearLayout(this);serviceList.setOrientation(1);serviceList.setVisibility(View.GONE);
-            TextView serviceToggle=button("Сервисы · "+(selectedGroups.size()+vpnGroups.size())+" / "+presets.length()+"  ▾",false);targetSelection.addView(serviceToggle);targetSelection.addView(serviceList);
+            TextView serviceToggle=button("Сервисы · "+(selectedGroups.size()+vpnGroups.size())+" / "+presets.length()+"  ▾",false);
             Runnable updateServiceTitle=()->serviceToggle.setText("Сервисы · "+(selectedGroups.size()+vpnGroups.size())+" / "+presets.length()+(serviceList.getVisibility()==View.VISIBLE?"  ▴":"  ▾"));
             serviceToggle.setOnClickListener(v->{serviceList.setVisibility(serviceList.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);updateServiceTitle.run();});
             Map<String,Set<String>> presetApps=new HashMap<>();
@@ -188,13 +188,19 @@ public final class MainActivity extends Activity {
                 Set<String> ids=new HashSet<>();JSONArray packages=preset.optJSONArray("packages");
                 if(packages!=null)for(int j=0;j<packages.length();j++)ids.add(packages.getString(j));
                 presetApps.put(name,ids);
-                serviceList.addView(routeChoice(name,vpnGroups.contains(name)?2:selectedGroups.contains(name)?1:0,state->{
+                LinearLayout groupParent=serviceList;
+                if("YouTube".equals(name)){
+                    groupParent=targetSelection;
+                    groupParent.addView(text("Для видео через сервер выберите ◆ VPN · Xray. Нужен активный профиль. Ручной маршрут приложения имеет приоритет.",13,MUTED,false));
+                }
+                groupParent.addView(routeChoice(name,vpnGroups.contains(name)?2:selectedGroups.contains(name)?1:0,state->{
                     selectedGroups.remove(name);vpnGroups.remove(name);
                     if(state==1)selectedGroups.add(name);
                     if(state==2)vpnGroups.add(name);
                     updateServiceTitle.run();refreshApps[0].run();
                 }));
             }
+            targetSelection.addView(serviceToggle);targetSelection.addView(serviceList);
             targetSelection.addView(text("Домены и IP",18,PURPLE,true));targetSelection.addView(text("Домен, *.example.org, IP или CIDR",13,MUTED,false));
             ArrayList<String> custom=new ArrayList<>();JSONArray old=rules.getJSONArray("custom");for(int i=0;i<old.length();i++)custom.add(old.getString(i));
             LinearLayout rows=new LinearLayout(this);rows.setOrientation(1);targetSelection.addView(rows);

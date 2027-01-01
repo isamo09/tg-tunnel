@@ -275,6 +275,7 @@ type Proxy struct {
 	tunTCP, tunUDP                                              chan struct{}
 }
 type running struct {
+ youtubeLocal, youtubeTCP, youtubeUDP, youtubeUDPReply atomic.Uint64
  dns *secureDNS
 	httpsAlternative httpsAlternatives
 	dialBackoff endpointBackoff
@@ -363,6 +364,9 @@ func (p *Proxy) ErrorJournal() string {
  p.mu.Unlock()
  summary:=""
  if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"+r.httpsAlternative.org.summary()+"\n"+r.httpsAlternative.summary()+"\n"}
+ if r!=nil {
+  summary+=fmt.Sprintf("YouTube (распознано) · локальный TLS %d · Xray TCP %d · Xray UDP с ответом / всего %d / %d\n",r.youtubeLocal.Load(),r.youtubeTCP.Load(),r.youtubeUDPReply.Load(),r.youtubeUDP.Load())
+ }
  return summary+recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)
 }
 func recentLog(s string,limit int)string{
