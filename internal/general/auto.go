@@ -45,7 +45,17 @@ func (a *autoRoutes) pick(host string) string {
 			}
 		}
 	}
-	h := a.hosts[host]
+	h, known := a.hosts[host]
+    // Start with the strategy that yielded a first response on these services.
+    // Once observed, the normal per-host history always wins.
+    if !known {
+        first := "direct"
+        if youtubeEndpoint(host) { first="records" }
+        if host=="grpc.chat.signal.org" { first="records+split" }
+        for i, tech := range techniques {
+            if tech==first { h.choice=i; break }
+        }
+    }
 	a.hosts[host] = h
 	if a.last != techniques[h.choice] {
 		a.latency = 0

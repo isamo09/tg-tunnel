@@ -337,7 +337,8 @@ func GeneralRules(profile string) (string, error) {
 	b, err := json.Marshal(struct {
 		Rules   general.Rules   `json:"rules"`
 		Presets []general.Group `json:"presets"`
-	}{m.Status().General.Rules, general.Presets})
+	 XrayConfigured bool `json:"xrayConfigured"`
+    }{m.Status().General.Rules, general.Presets,m.General.XrayConfigured()})
 	return string(b), err
 }
 func SaveGeneralRules(profile, raw string) error {

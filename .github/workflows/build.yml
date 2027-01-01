@@ -587,7 +587,7 @@ jobs:
             mv stable.md notes.md
           fi
           if [[ "$tag" == v1.2.1-build.* ]]; then
-            printf '\nYouTube · Android. В разделе «Приложения и сайты» выберите для YouTube «◆ VPN · Xray» и сохраните правила. Нужен активный профиль. Для HTTPS с распознанным именем видеосервера адрес теперь выбирается на стороне Xray. В журнал VPN добавлены счётчики маршрутов YouTube.\n' >> notes.md
+            printf '\nYouTube · Android. При включённом профиле откройте «Приложения и сайты», нажмите «YouTube через Xray» и сохраните правила. Это заменит ручные исключения для приложений YouTube, Music и Kids. Уточнена диагностика маршрутов и изменена первая попытка локального TLS в автоматическом режиме.\n' >> notes.md
           fi
           if [[ "$tag" == v1.2.0-build.* ]]; then printf "\nVPN · Xray preview — XHTTP with TLS and REALITY, VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, SOCKS, HTTP and standard WireGuard. AmneziaWG profiles are skipped. Import a key or HTTPS subscription in Settings. Selected services use Xray when configured. Local rules apply otherwise. DNS/SNI matching may miss encrypted or shared destinations.\n" >> notes.md; fi
           if [[ -f release/lanNet-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/lanNet-android-verification.txt >> notes.md; fi

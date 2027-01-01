@@ -298,7 +298,8 @@ func New(port int, r Rules) (*Proxy, error) {
 	if e!=nil {return nil,e}
 	p := &Proxy{telegram:tg,rules: r, port: port, appPort: 8900, sem: make(chan struct{}, 128), tunTCP: make(chan struct{}, 512), tunUDP: make(chan struct{}, 512)}
 	p.preferTCP.Store(r.PreferTCP)
-	p.dial = safeDial
+	p.xray.cfg.Groups=r.XrayGroups
+ p.dial = safeDial
 	p.tunDial = defaultTunnelDial
 	return p, nil
 }
@@ -361,10 +362,17 @@ func (p *Proxy) ErrorJournal() string {
  // Keep the VPN part first, even when the embedded MTProto relay is noisy.
  p.mu.Lock()
  r:=p.run
+ rules:=p.rules
  p.mu.Unlock()
  summary:=""
  if r!=nil && r.dns!=nil {summary=r.dns.summary()+"\n"+r.httpsAlternative.web.summary()+"\n"+r.httpsAlternative.org.summary()+"\n"+r.httpsAlternative.summary()+"\n"}
  if r!=nil {
+  route:="напрямую"
+  if rules.Matches("www.youtube.com"){route="локально ("+rules.Technique+")"}
+  if contains(rules.XrayGroups,"YouTube"){route="Xray"}
+  profile:="профиль выключен или не задан"
+  if p.XrayConfigured(){profile="профиль включён"}
+  summary+=fmt.Sprintf("YouTube · правило сервиса %s · %s · приоритет у ручного правила приложения\n",route,profile)
   summary+=fmt.Sprintf("YouTube (распознано) · локальный TLS %d · Xray TCP %d · Xray UDP с ответом / всего %d / %d\n",r.youtubeLocal.Load(),r.youtubeTCP.Load(),r.youtubeUDPReply.Load(),r.youtubeUDP.Load())
  }
  return summary+recentLog(p.journal.Text(),96*1024)+"\nTelegram WSS (VPN):\n"+recentLog(p.telegram.ErrorJournal(),24*1024)

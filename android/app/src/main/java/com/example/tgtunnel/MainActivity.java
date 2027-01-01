@@ -125,17 +125,18 @@ public final class MainActivity extends Activity {
         TextView choice=text("",15,TEXT,true);
         choice.setGravity(Gravity.CENTER_VERTICAL);choice.setMinHeight(dp(54));
         choice.setPadding(dp(10),dp(8),dp(6),dp(8));
+        java.util.function.IntConsumer render=state->renderRoute(choice,name,state);
+        render.accept(route);
+        choice.setOnClickListener(v->{int next=((Integer)v.getTag()+1)%3;render.accept(next);change.accept(next);});
+        return choice;
+    }
+    private void renderRoute(TextView choice,String name,int state){
         String[] states={"☐  Напрямую","☑  Обфускация","◆  VPN · Xray"};
         int[] colors={MUTED,0xff9be3cc,PURPLE};
-        java.util.function.IntConsumer render=state->{
             choice.setTag(state);
             choice.setText(name+"\n"+states[state]);
             choice.setTextColor(colors[state]);
             choice.setContentDescription(name+", "+states[state].substring(3)+". Нажмите для смены маршрута");
-        };
-        render.accept(route);
-        choice.setOnClickListener(v->{int next=((Integer)v.getTag()+1)%3;render.accept(next);change.accept(next);});
-        return choice;
     }
     private void rulesScreen(){
         if(!isGeneral()||rulesLoading||isDestroyed())return;
@@ -183,6 +184,7 @@ public final class MainActivity extends Activity {
             serviceToggle.setOnClickListener(v->{serviceList.setVisibility(serviceList.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);updateServiceTitle.run();});
             Map<String,Set<String>> presetApps=new HashMap<>();
             final Runnable[] refreshApps={()->{}};
+            final TextView[] youtubeChoice=new TextView[1];
             for(int i=0;i<presets.length();i++){
                 JSONObject preset=presets.getJSONObject(i);String name=preset.getString("name");
                 Set<String> ids=new HashSet<>();JSONArray packages=preset.optJSONArray("packages");
@@ -193,12 +195,14 @@ public final class MainActivity extends Activity {
                     groupParent=targetSelection;
                     groupParent.addView(text("Для видео через сервер выберите ◆ VPN · Xray. Нужен активный профиль. Ручной маршрут приложения имеет приоритет.",13,MUTED,false));
                 }
-                groupParent.addView(routeChoice(name,vpnGroups.contains(name)?2:selectedGroups.contains(name)?1:0,state->{
+                TextView serviceChoice=routeChoice(name,vpnGroups.contains(name)?2:selectedGroups.contains(name)?1:0,state->{
                     selectedGroups.remove(name);vpnGroups.remove(name);
                     if(state==1)selectedGroups.add(name);
                     if(state==2)vpnGroups.add(name);
                     updateServiceTitle.run();refreshApps[0].run();
-                }));
+                });
+                groupParent.addView(serviceChoice);
+                if("YouTube".equals(name))youtubeChoice[0]=serviceChoice;
             }
             targetSelection.addView(serviceToggle);targetSelection.addView(serviceList);
             targetSelection.addView(text("Домены и IP",18,PURPLE,true));targetSelection.addView(text("Домен, *.example.org, IP или CIDR",13,MUTED,false));
@@ -214,6 +218,30 @@ public final class MainActivity extends Activity {
             Set<String> selectedApps=new HashSet<>(modePrefs.getStringSet("apps",Collections.emptySet()));
             Set<String> excludedApps=new HashSet<>(modePrefs.getStringSet("apps_excluded",Collections.emptySet()));
             Set<String> vpnApps=new HashSet<>(modePrefs.getStringSet("apps_xray",Collections.emptySet()));
+            if(youtubeChoice[0]!=null){
+                LinearLayout video=new LinearLayout(this);
+                video.setOrientation(1);
+                body.addView(video,0);
+                if(data.optBoolean("xrayConfigured")){
+                    TextView useVideo=button("YouTube через Xray",false);
+                    video.addView(useVideo);
+                    video.addView(text("Заменит ручные правила приложений YouTube, Music и Kids. Для применения нажмите «Сохранить правила».",13,MUTED,false));
+                    useVideo.setOnClickListener(v->{
+                        selectedGroups.remove("YouTube");
+                        vpnGroups.add("YouTube");
+                        renderRoute(youtubeChoice[0],"YouTube",2);
+                        updateServiceTitle.run();
+                        Set<String> ids=presetApps.get("YouTube");
+                        selectedApps.removeAll(ids);
+                        excludedApps.removeAll(ids);
+                        vpnApps.removeAll(ids);
+                        refreshApps[0].run();
+                        Toast.makeText(this,"Выбран Xray для YouTube. Сохраните правила.",Toast.LENGTH_SHORT).show();
+                    });
+                }else{
+                    video.addView(text("Xray выключен или не настроен. Для VPN выберите сервер в настройках Xray.",14,MUTED,false));
+                }
+            }
             java.util.function.ToIntFunction<String> appState=pkg->{
                 if(vpnApps.contains(pkg))return 2;
                 if(selectedApps.contains(pkg))return 1;

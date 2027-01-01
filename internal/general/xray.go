@@ -64,8 +64,11 @@ type xRouter struct {
 
 func (p *Proxy) LoadXray(path string) error {
 	x := &p.xray
-	for _, g := range aiGroups {
-		x.cfg.Groups = append(x.cfg.Groups, g.Name)
+	if p.rules.XrayGroups == nil {
+		x.cfg.Groups = nil
+		for _, g := range aiGroups {
+			x.cfg.Groups = append(x.cfg.Groups, g.Name)
+		}
 	}
 	if path == "" {
 		return nil
@@ -86,6 +89,10 @@ func (p *Proxy) LoadXray(path string) error {
 	}
 	if !cfg.migrate() {
 		return errors.New("Ошибка списка профилей Xray")
+	}
+	// An explicit rule list (including an empty list) supersedes legacy profile routes.
+	if p.rules.XrayGroups != nil {
+		cfg.Groups = p.rules.XrayGroups
 	}
 	x.cfg = cfg
 	return nil
@@ -382,3 +389,6 @@ func (c *xCache) lookup(ip string) string {
 	}
 	return ""
 }
+
+// XrayConfigured reports profile selection, not server reachability.
+func (p *Proxy) XrayConfigured() bool { return p.xray.configured() }
