@@ -196,13 +196,13 @@ $('startup-tray').addEventListener('change',saveStartup);
   }));
   choose(v.Index);
   if(names.length)list.scrollTop=list.children[selected].offsetTop-list.offsetTop;
-  el('info').textContent=!names.length?'Добавьте первый профиль':(v.Paused?'Профиль отключён':'Выбран · '+names[v.Index])+' · Серверов: '+names.length;
+  el('info').textContent=!names.length?(v.Pending?.length?'Сохранено ссылок без серверов · '+v.Pending.length:'Добавьте первый профиль'):(v.Paused?'Профиль отключён':'Выбран · '+names[v.Index])+' · Серверов: '+names.length;
  }
  async function run(Action,options={}){
   if(busy)return;
   busy=true;
   const info=el('info');
-  info.textContent=Action==='get'?'Загрузка…':'Применяем…';
+  info.textContent=Action==='get'?'Загрузка…':(['retry','refresh'].includes(Action)?'Загружаем подписку…':'Применяем…');
   const controls=()=>el('modal').querySelectorAll('button:not(#xr-close),input');
   controls().forEach(b=>b.disabled=true);
   try{
@@ -211,7 +211,7 @@ $('startup-tray').addEventListener('change',saveStartup);
    const v=await response.json();
    if(Action==='import'||Action==='get')el('value').value='';
    display(v);
-   if(v.Warning)info.textContent=v.Warning;
+   if(v.Warning){info.textContent=v.Warning;info.scrollIntoView({block:'nearest'})}
   }catch(e){
    if(Action==='auto')el('auto').checked=!el('auto').checked;
    info.textContent=e.message; info.scrollIntoView({block:'nearest'});
