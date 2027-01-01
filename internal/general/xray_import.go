@@ -295,6 +295,11 @@ func readKeys(data string) []string { keys, _ := parseFeed(data); return keys }
 
 func subscriptionURL(input string) string {
 	s := cleanFeed(input)
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, ")") {
+		if _, target, ok := strings.Cut(s, "]("); ok && strings.HasPrefix(target, "https://") {
+			s = strings.TrimSuffix(target, ")")
+		}
+	}
 	if strings.HasPrefix(strings.ToLower(s), "https%3a") {
 		if raw, e := url.PathUnescape(s); e == nil {
 			s = raw

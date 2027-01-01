@@ -82,3 +82,4 @@ body.general-mode .segments button[aria-pressed=true]{background:#402e59}
 #xr-remove{color:#ffb4ab;margin-top:8px}
 #xr-modal .update-actions{flex-wrap:wrap}
 #xr-apply{position:static}
+#xr-value{-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}#xr-pending button{margin:0 6px 8px 0}

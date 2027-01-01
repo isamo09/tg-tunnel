@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ var aiGroups = []Group{
 }
 
 type xSettings struct {
+	Pending        []string
 	Keys           []string
 	Index          int
 	Subscription   string
@@ -44,6 +46,8 @@ type XRequest struct {
 	Manual        bool
 }
 type XView struct {
+	Pending                      []string
+	Warning                      string
 	Names, Details, Sources      []string
 	Index                        int
 	Subscription, Paused, Manual bool
@@ -192,7 +196,18 @@ func (p *Proxy) ConfigureXray(ctx context.Context, r XRequest) (XView, error) {
 				return v, e
 			}
 		}
-	case "subscribe", "refresh":
+	case "forget":
+		if r.Index < 0 || r.Index >= len(cfg.Pending) {
+			return v, invalidKey
+		}
+		cfg.Pending = slices.Delete(slices.Clone(cfg.Pending), r.Index, r.Index+1)
+	case "subscribe", "refresh", "retry":
+		if r.Action == "retry" {
+			if r.Index < 0 || r.Index >= len(cfg.Pending) {
+				return v, invalidKey
+			}
+			r.Value = cfg.Pending[r.Index]
+		}
 		link := subscriptionURL(r.Value)
 		if r.Action == "refresh" {
 			if r.Index < 0 || r.Index >= len(cfg.Keys) || cfg.Sources[r.Index] == "" {
@@ -200,9 +215,27 @@ func (p *Proxy) ConfigureXray(ctx context.Context, r XRequest) (XView, error) {
 			}
 			link = cfg.Sources[r.Index]
 		}
+		u, err := url.Parse(link)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(link) > 8192 {
+			return v, errors.New("Проверьте HTTPS-ссылку на подписку")
+		}
 		keys, e := fetchKeys(ctx, link)
 		if e != nil {
-			return v, e
+			if slices.Contains(cfg.Sources, link) {
+				return v, e
+			}
+			if !slices.Contains(cfg.Pending, link) {
+				if len(cfg.Pending) >= 32 {
+					return v, errors.New("Удалите неиспользуемые ссылки")
+				}
+				cfg.Pending = append(slices.Clone(cfg.Pending), link)
+			}
+			v.Warning = "Ссылка сохранена. " + e.Error()
+			r.Action = "pending"
+			break
+		}
+		if i := slices.Index(cfg.Pending, link); i >= 0 {
+			cfg.Pending = slices.Delete(slices.Clone(cfg.Pending), i, i+1)
 		}
 		if e = cfg.install(link, keys); e != nil {
 			return v, e
@@ -227,7 +260,7 @@ func (p *Proxy) ConfigureXray(ctx context.Context, r XRequest) (XView, error) {
 		}
 		x.mu.Lock()
 		var old *xr.Instance
-		if r.Action != "auto" {
+		if r.Action != "auto" && r.Action != "pending" && r.Action != "forget" {
 			old = x.engine
 			x.engine = nil
 			x.generation++
@@ -245,6 +278,9 @@ func (p *Proxy) ConfigureXray(ctx context.Context, r XRequest) (XView, error) {
 		name, detail := describe(key)
 		v.Names = append(v.Names, name)
 		v.Details = append(v.Details, detail)
+	}
+	for _, link := range cfg.Pending {
+		v.Pending = append(v.Pending, sourceName(link))
 	}
 	v.Index = cfg.Index
 	v.Paused = cfg.Paused

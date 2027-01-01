@@ -170,6 +170,13 @@ $('startup-tray').addEventListener('change',saveStartup);
  let busy=false,selected=0,confirmRemove=false;
  function display(v){
   const names=v.Names||[];
+  el('pending').replaceChildren(...(v.Pending||[]).map((host,Index)=>{
+   const row=document.createElement('div'), label=document.createElement('p'), retry=document.createElement('button'), forget=document.createElement('button');
+   label.textContent=host+' · Подписка не загружена';
+   retry.textContent='Повторить';forget.textContent='Удалить ссылку';
+   retry.onclick=()=>run('retry',{Index});forget.onclick=()=>run('forget',{Index});
+   row.append(label,retry,forget);return row;
+  }));
   el('profile').hidden=!names.length;
   el('add').open=!names.length;
   el('auto').checked=!v.Manual;
@@ -204,6 +211,7 @@ $('startup-tray').addEventListener('change',saveStartup);
    const v=await response.json();
    if(Action==='import'||Action==='get')el('value').value='';
    display(v);
+   if(v.Warning)info.textContent=v.Warning;
   }catch(e){
    if(Action==='auto')el('auto').checked=!el('auto').checked;
    info.textContent=e.message; info.scrollIntoView({block:'nearest'});
@@ -212,6 +220,10 @@ $('startup-tray').addEventListener('change',saveStartup);
  window.openXray=()=>{el('modal').hidden=false;document.body.classList.add('modal-open');el('close').focus();run('get')};
  el('settings').onclick=()=>{closeSettings();window.openXray()};
  el('close').onclick=()=>{el('value').value='';el('modal').hidden=true;document.body.classList.remove('modal-open')};
+ el('paste').onclick=async()=>{
+  try{const text=await navigator.clipboard.readText();if(!el('modal').hidden&&!busy)el('value').value=text.trim()}
+  catch{el('value').focus();el('info').textContent='Удерживайте поле и нажмите «Вставить»'}
+ };
  el('import').onclick=()=>run('import',{Value:el('value').value.trim()});
  el('refresh').onclick=()=>run('refresh',{Index:selected});
  el('clear').onclick=()=>run('clear');

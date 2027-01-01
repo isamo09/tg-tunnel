@@ -14,7 +14,17 @@ import (
 	"time"
 )
 
-const maxAsset = 200 << 20
+const maxAsset = 384 << 20
+
+func checkAssetSize(n int64) error {
+	if n > maxAsset {
+		return fmt.Errorf("Обновление превышает лимит %d МиБ", maxAsset>>20)
+	}
+	if n <= 0 {
+		return fmt.Errorf("Файл обновления пуст")
+	}
+	return nil
+}
 
 func downloadClient() *http.Client {
 	return &http.Client{Timeout: 4 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
@@ -96,15 +106,21 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	if e != nil {
 		return "", e
 	}
- // The cache is keyed by the release's authenticated checksum, not its name.
- // Copy and rehash into a separate staged file: installers may consume that file.
- cacheDir:=filepath.Join(dir,".lannet-update-cache")
- if e:=os.MkdirAll(cacheDir,0700);e!=nil{return "",e}
- cached:=filepath.Join(cacheDir,want+".asset")
- if path,e:=stageCached(cached,dir,want);e==nil {
-  if len(progress)>0 && progress[0]!=nil {if info,e:=os.Stat(path);e==nil{progress[0](info.Size(),info.Size())}}
-  return path,nil
- }
+	// The cache is keyed by the release's authenticated checksum, not its name.
+	// Copy and rehash into a separate staged file: installers may consume that file.
+	cacheDir := filepath.Join(dir, ".lannet-update-cache")
+	if e := os.MkdirAll(cacheDir, 0700); e != nil {
+		return "", e
+	}
+	cached := filepath.Join(cacheDir, want+".asset")
+	if path, e := stageCached(cached, dir, want); e == nil {
+		if len(progress) > 0 && progress[0] != nil {
+			if info, e := os.Stat(path); e == nil {
+				progress[0](info.Size(), info.Size())
+			}
+		}
+		return path, nil
+	}
 	body, e := get(ctx, c, base+name)
 	if e != nil {
 		return "", e
@@ -126,6 +142,11 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	total := int64(-1)
 	if b, ok := body.(*contentBody); ok {
 		total = b.length
+		if total >= 0 {
+			if err := checkAssetSize(total); err != nil {
+				return "", err
+			}
+		}
 	}
 	w := io.Writer(io.MultiWriter(f, hash))
 	var pw *progressWriter
@@ -141,8 +162,14 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	if e != nil {
 		return "", e
 	}
-	if n == 0 || n > maxAsset || hex.EncodeToString(hash.Sum(nil)) != want {
-		return "", fmt.Errorf("asset SHA256 mismatch or invalid size")
+	if err := checkAssetSize(n); err != nil {
+		return "", err
+	}
+	if total >= 0 && n != total {
+		return "", fmt.Errorf("Неполная загрузка (%d из %d байт)", n, total)
+	}
+	if hex.EncodeToString(hash.Sum(nil)) != want {
+		return "", fmt.Errorf("SHA-256 файла %s не совпадает с контрольной суммой", name)
 	}
 	if e = f.Sync(); e != nil {
 		return "", e
@@ -150,10 +177,12 @@ func download(ctx context.Context, c *http.Client, base, name, dir string, progr
 	if e = f.Close(); e != nil {
 		return "", e
 	}
- // Store only a completely verified asset. A separate stage is returned.
- if e=saveCache(path,cached);e!=nil{return "",e}
- ok = true
- return path,nil
+	// Store only a completely verified asset. A separate stage is returned.
+	if e = saveCache(path, cached); e != nil {
+		return "", e
+	}
+	ok = true
+	return path, nil
 }
 
 // Progress counts bytes transferred, not verification or installation.
@@ -181,30 +210,66 @@ func ProgressText(n, total int64) string {
 }
 
 // stageCached never trusts a cached file without checking its digest and size.
-func stageCached(cached,dir,want string)(string,error){
- src,e:=os.Open(cached);if e!=nil{return "",e};defer src.Close()
- f,e:=os.CreateTemp(dir,".tg-update-*");if e!=nil{return "",e}
- path:=f.Name();ok:=false
- defer func(){f.Close();if !ok{os.Remove(path)}}()
- h:=sha256.New()
- n,e:=io.Copy(io.MultiWriter(f,h),io.LimitReader(src,maxAsset+1))
- if e!=nil{return "",e}
- if n==0||n>maxAsset||hex.EncodeToString(h.Sum(nil))!=want{return "",fmt.Errorf("cached asset SHA256 mismatch")}
- if e=f.Close();e!=nil{return "",e}
- ok=true;return path,nil
+func stageCached(cached, dir, want string) (string, error) {
+	src, e := os.Open(cached)
+	if e != nil {
+		return "", e
+	}
+	defer src.Close()
+	f, e := os.CreateTemp(dir, ".tg-update-*")
+	if e != nil {
+		return "", e
+	}
+	path := f.Name()
+	ok := false
+	defer func() {
+		f.Close()
+		if !ok {
+			os.Remove(path)
+		}
+	}()
+	h := sha256.New()
+	n, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(src, maxAsset+1))
+	if e != nil {
+		return "", e
+	}
+	if n == 0 || n > maxAsset || hex.EncodeToString(h.Sum(nil)) != want {
+		return "", fmt.Errorf("cached asset SHA256 mismatch")
+	}
+	if e = f.Close(); e != nil {
+		return "", e
+	}
+	ok = true
+	return path, nil
 }
-func saveCache(staged,cached string) error {
- src,e:=os.Open(staged);if e!=nil{return e};defer src.Close()
- f,e:=os.CreateTemp(filepath.Dir(cached),".partial-*");if e!=nil{return e}
- defer os.Remove(f.Name());defer f.Close()
- if _,e=io.Copy(f,src);e!=nil{return e}
- if e=f.Sync();e!=nil{return e}
- if e=f.Close();e!=nil{return e}
- // Windows cannot always rename over an existing file. Replace only a cache
- // entry with the same digest key; no installation files are affected.
- if e=os.Rename(f.Name(),cached);e!=nil {
-  if e=os.Remove(cached);e!=nil&&!os.IsNotExist(e){return e}
-  return os.Rename(f.Name(),cached)
- }
- return nil
+func saveCache(staged, cached string) error {
+	src, e := os.Open(staged)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	f, e := os.CreateTemp(filepath.Dir(cached), ".partial-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, e = io.Copy(f, src); e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	// Windows cannot always rename over an existing file. Replace only a cache
+	// entry with the same digest key; no installation files are affected.
+	if e = os.Rename(f.Name(), cached); e != nil {
+		if e = os.Remove(cached); e != nil && !os.IsNotExist(e) {
+			return e
+		}
+		return os.Rename(f.Name(), cached)
+	}
+	return nil
 }

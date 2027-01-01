@@ -432,7 +432,7 @@ jobs:
           export PATH="$(go env GOPATH)/bin:$PATH"
           go get -tool golang.org/x/mobile/cmd/gobind@$version
           gomobile init
-          gomobile bind -ldflags="-X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
+          gomobile bind -ldflags="-s -w -X github.com/isamo09/tg-tunnel/internal/version.Current=$TG_VERSION" -target=android/arm64,android/arm,android/amd64,android/386 -androidapi 26 -o android/app/libs/mobile.aar ./mobile
       - name: Prepare persistent Android signing key
         if: github.event_name != 'pull_request'
         env:
@@ -468,6 +468,10 @@ jobs:
         run: |
           set -euo pipefail
           apk="$TG_APK"
+          bytes=$(stat -c %s "$apk")
+          echo "Universal APK: $bytes bytes"
+          (( bytes > 0 && bytes <= 200 * 1024 * 1024 )) || { echo "::error::APK exceeds older client limit"; exit 1; }
+          sha256sum "$apk"
           signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
           "$signer" verify --print-certs "$apk" > android/APK-VERIFICATION.txt
@@ -574,6 +578,7 @@ jobs:
           test -f release/tg-tunnel-setup-linux-universal.run
           test -f release/tg-tunnel-setup-macos-universal.pkg
           bash scripts/release-assets.sh release "$tag"
+          (cd release && sha256sum -c SHA256SUMS.txt)
           printf 'Installers: Windows x64/ARM64, Linux x64/ARM64 and macOS universal (unsigned/not notarized).\n\nReal Telegram connectivity and device execution are not verified by CI.\n\n- Desktop: success (Windows and Linux embedded UI, server builds); macOS embedded UI: %s\n- Android build: %s\n- iOS library: %s\n\n' "$MAC_RESULT" "$ANDROID_RESULT" "$IOS_RESULT" > notes.md
           if [[ "$tag" == v1.2.0-build.* ]]; then printf "\nVPN · Xray preview — XHTTP with TLS and REALITY, VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, SOCKS, HTTP and standard WireGuard. AmneziaWG profiles are skipped. Import a key or HTTPS subscription in Settings. Selected services use Xray when configured. Local rules apply otherwise. DNS/SNI matching may miss encrypted or shared destinations.\n" >> notes.md; fi
           if [[ -f release/lanNet-android-verification.txt ]]; then printf "\nAndroid verification:\n\n" >> notes.md; cat release/lanNet-android-verification.txt >> notes.md; fi
@@ -585,6 +590,7 @@ jobs:
           else
             gh release create "$tag" release/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --notes-file notes.md "${release_flags[@]}"
           fi
+          bash scripts/verify-published.sh "$tag" release
 
   publish-ios:
     needs: [release, ios]
@@ -601,5 +607,6 @@ jobs:
       - run: |
           bash scripts/release-assets.sh release "$TG_VERSION" SHA256SUMS-ios.txt
           gh release upload "$TG_VERSION" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          bash scripts/verify-published.sh "$TG_VERSION" release
         env:
           GH_TOKEN: ${{ github.token }}

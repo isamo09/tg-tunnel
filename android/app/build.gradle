@@ -2,6 +2,8 @@ plugins { id 'com.android.application' }
 android {
     namespace 'com.example.tgtunnel'
     compileSdk 35
+    // Keep universal updates within the 200 MiB limit of older clients.
+    packaging { jniLibs { useLegacyPackaging = true } }
     defaultConfig {
         applicationId 'com.example.tgtunnel'
         minSdk 26
