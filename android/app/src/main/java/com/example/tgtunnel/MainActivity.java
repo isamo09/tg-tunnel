@@ -406,7 +406,7 @@ public final class MainActivity extends Activity {
         LinearLayout c=new LinearLayout(this);c.setOrientation(1);c.setPadding(dp(20),dp(20),dp(20),dp(20));c.setBackground(shape(CARD,LINE,20));
         c.addView(text("Настройки",22,TEXT,true));c.addView(text("IP меняется только для соединений через Xray.",14,MUTED,false));
         LinearLayout settingsWrapper=new LinearLayout(this);settingsWrapper.setOrientation(1);ScrollView settingsScroll=new ScrollView(this);settingsScroll.addView(c);settingsWrapper.addView(settingsScroll);Dialog dialog=styledDialog(settingsWrapper,false);TextView close=button("Закрыть",false);
-        LinearLayout xrayRow=settingsRow("VPN · Xray","Подписка, ключ VLESS и выбор сервера");
+        LinearLayout xrayRow=settingsRow("VPN · Xray","Подписка, ключ Xray и выбор сервера");
         xrayRow.addView(text("›",24,MUTED,true));addSettingsRow(c,xrayRow);
         xrayRow.setOnClickListener(v->{
             if(current.isEmpty()){Toast.makeText(this,"Сначала запустите службу",Toast.LENGTH_SHORT).show();return;}
